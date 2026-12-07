@@ -45,11 +45,11 @@ async def _handle_standard_verification(
     db: Database,
     verifier_class,
     command_name: str,
-    semaphore_key: str,
+    verification_type: str,
     service_name: str,
     parse_func: Callable[[str], Optional[str]],
 ):
-    """Shared verification flow for /verify, /verify2, /verify3, /verify5."""
+    """Shared verification flow for /verify, /verify2, /verify3, /verify5, /verify6."""
     user_id = update.effective_user.id
 
     if db.is_user_blocked(user_id):
@@ -69,6 +69,9 @@ async def _handle_standard_verification(
     url = context.args[0]
     captcha_token = context.args[1] if len(context.args) > 1 else None
     user = db.get_user(user_id)
+    if not user:
+        await update.message.reply_text("Please register first using /start.")
+        return
     if user["balance"] < VERIFY_COST:
         await update.message.reply_text(
             get_insufficient_balance_message(user["balance"])
@@ -107,14 +110,14 @@ async def _handle_standard_verification(
             parse_mode="Markdown",
         )
 
-    semaphore = get_verification_semaphore(semaphore_key)
+    semaphore = get_verification_semaphore(verification_type)
 
     try:
         async with semaphore:
-            verifier = verifier_class(verification_id)
-            result = await asyncio.to_thread(
-                verifier.verify, captcha_token=captcha_token
-            )
+            with verifier_class(verification_id) as verifier:
+                result = await asyncio.to_thread(
+                    verifier.verify, captcha_token=captcha_token
+                )
 
         db.add_verification(
             user_id,
@@ -122,6 +125,7 @@ async def _handle_standard_verification(
             url,
             "success" if result["success"] else "failed",
             str(result),
+            verification_id,
         )
 
         if result["success"]:
@@ -213,6 +217,9 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     url = context.args[0]
     captcha_token = context.args[1] if len(context.args) > 1 else None
     user = db.get_user(user_id)
+    if not user:
+        await update.message.reply_text("Please register first using /start.")
+        return
     if user["balance"] < VERIFY_COST:
         await update.message.reply_text(
             get_insufficient_balance_message(user["balance"])
@@ -240,10 +247,10 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
 
     try:
         async with semaphore:
-            verifier = BoltnewVerifier(url, verification_id=verification_id)
-            result = await asyncio.to_thread(
-                verifier.verify, captcha_token=captcha_token
-            )
+            with BoltnewVerifier(url, verification_id=verification_id) as verifier:
+                result = await asyncio.to_thread(
+                    verifier.verify, captcha_token=captcha_token
+                )
 
         if not result.get("success"):
             db.add_balance(user_id, VERIFY_COST)
@@ -415,6 +422,9 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     url = context.args[0]
     captcha_token = context.args[1] if len(context.args) > 1 else None
     user = db.get_user(user_id)
+    if not user:
+        await update.message.reply_text("Please register first using /start.")
+        return
     if user["balance"] < VERIFY_COST:
         await update.message.reply_text(
             get_insufficient_balance_message(user["balance"])
@@ -441,10 +451,10 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
 
     try:
         async with semaphore:
-            verifier = MilitaryVerifier(verification_id)
-            result = await asyncio.to_thread(
-                verifier.verify, captcha_token=captcha_token
-            )
+            with MilitaryVerifier(verification_id) as verifier:
+                result = await asyncio.to_thread(
+                    verifier.verify, captcha_token=captcha_token
+                )
 
         db.add_verification(
             user_id,
@@ -452,6 +462,7 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
             url,
             "success" if result["success"] else "failed",
             str(result),
+            verification_id,
         )
 
         if result["success"]:

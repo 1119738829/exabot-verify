@@ -29,18 +29,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
 
     if db.user_exists(user_id):
         # Update profile info if changed
-        try:
-            conn = db._get_conn()
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
-                (username, full_name, user_id),
-            )
-            conn.commit()
-            cursor.close()
-            db._release_conn(conn)
-        except Exception as e:
-            logger.warning("Failed to update user profile: %s", e)
+        if not db.update_user_profile(user_id, username, full_name):
+            logger.warning("Failed to update profile for user %s", user_id)
 
         await update.message.reply_text(
             f"Welcome back, {full_name}!\n"
@@ -53,9 +43,12 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
     if context.args:
         try:
             invited_by = int(context.args[0])
-            if not db.user_exists(invited_by):
-                invited_by = None
         except Exception:
+            invited_by = None
+        if invited_by == user_id:
+            # Ignore self-referral attempts
+            invited_by = None
+        elif invited_by is not None and not db.user_exists(invited_by):
             invited_by = None
 
     if db.create_user(user_id, username, full_name, invited_by):

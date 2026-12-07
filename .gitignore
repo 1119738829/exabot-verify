@@ -54,7 +54,7 @@ logs/
 config_local.py
 
 # Docker
-.dockerignore
+docker-data/
 
 # Playwright
 .playwright/

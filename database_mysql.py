@@ -244,6 +244,10 @@ class MySQLDatabase:
         self, user_id: int, username: str, full_name: str, invited_by: Optional[int] = None
     ) -> bool:
         """Create a new user and award referral bonus if applicable."""
+        # Prevent self-referral credit farming
+        if invited_by is not None and invited_by == user_id:
+            invited_by = None
+
         try:
             with self._managed_cursor() as cursor:
                 cursor.execute(
@@ -274,6 +278,19 @@ class MySQLDatabase:
             return False
         except Exception as e:
             logger.error("Failed to create user: %s", e)
+            return False
+
+    def update_user_profile(self, user_id: int, username: str, full_name: str) -> bool:
+        """Update a user's cached profile information."""
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
+                    (username, full_name, user_id),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to update user profile: %s", e)
             return False
 
     def get_user(self, user_id: int) -> Optional[Dict]:
@@ -374,7 +391,8 @@ class MySQLDatabase:
                     """,
                     (amount, user_id, amount),
                 )
-            return True
+                # rowcount == 0 means the balance was insufficient
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Failed to deduct balance: %s", e)
             return False
@@ -413,7 +431,8 @@ class MySQLDatabase:
                     """,
                     (CHECKIN_REWARD, user_id),
                 )
-            return True
+                # rowcount == 0 means the user already checked in today
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Check-in failed: %s", e)
             return False

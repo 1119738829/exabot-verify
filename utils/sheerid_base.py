@@ -175,7 +175,8 @@ class BaseSheerIDVerifier:
             f"{self.my_sheerid_url}/rest/v2/verification/{verification_id}",
         )
 
-    def extract_reward_code(self, status_data: object) -> Optional[str]:
+    @staticmethod
+    def extract_reward_code(status_data: object) -> Optional[str]:
         """Extract reward code from verification status response."""
         if not isinstance(status_data, dict):
             return None

@@ -1,0 +1,26 @@
+# Keep the Docker build context small and cache-friendly
+.git
+.gitignore
+.venv
+venv
+env
+ENV
+__pycache__
+**/__pycache__
+*.py[cod]
+*.egg-info
+build
+dist
+logs
+*.log
+.env
+.env.*
+tests
+.pytest_cache
+.coverage
+htmlcov
+.vscode
+.idea
+.claude
+.dockerignore
+docker-compose.yml
