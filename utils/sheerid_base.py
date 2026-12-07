@@ -32,6 +32,10 @@ class BaseSheerIDVerifier:
         self.captcha_token: Optional[str] = None
         self.captcha_solver = captcha_solver
         self._closed = False
+        # Whether the current token came from the user (manual) or a solver
+        self._manual_captcha_token = False
+        # A rejected token is retried at most once with a freshly solved token
+        self._captcha_retry_used = False
 
     @property
     def http_client(self) -> httpx.Client:
@@ -43,6 +47,7 @@ class BaseSheerIDVerifier:
     def set_captcha_token(self, token: str) -> None:
         """Set the CAPTCHA token (hCaptcha / Turnstile) required by SheerID 2026 API."""
         self.captcha_token = token
+        self._manual_captcha_token = True
         logger.info("CAPTCHA token set manually (length=%d)", len(token))
 
     def _auto_solve_captcha(self) -> bool:
@@ -53,18 +58,20 @@ class BaseSheerIDVerifier:
         if not self.captcha_solver or not self.captcha_solver.is_enabled():
             logger.warning(
                 "Automatic CAPTCHA solving not configured. "
-                "Set CAPTCHA_SERVICE, CAPTCHA_API_KEY, and SHEERID_CAPTCHA_SITEKEY in .env"
+                "Set CAPTCHA_SERVICE (capsolver/2captcha/anticaptcha/capmonster), "
+                "the matching API key and SHEERID_CAPTCHA_SITEKEY in .env"
             )
             return False
 
         if self.captcha_token:
-            # Manual token already provided, skip auto-solve
+            # Token already available, skip auto-solve
             return True
 
         logger.info("Attempting automatic CAPTCHA solving...")
         token = self.captcha_solver.solve_hcaptcha()
         if token:
             self.captcha_token = token
+            self._manual_captcha_token = False
             logger.info("Automatic CAPTCHA solving succeeded")
             return True
         else:
@@ -123,6 +130,37 @@ class BaseSheerIDVerifier:
             return match.group(1)
         return None
 
+    @staticmethod
+    def _is_captcha_error(data: object) -> bool:
+        """Return True when a SheerID response reports a rejected CAPTCHA token."""
+        if not isinstance(data, dict):
+            return False
+        if data.get("currentStep") != "error":
+            return False
+        error_ids = data.get("errorIds") or []
+        if isinstance(error_ids, str):
+            error_ids = [error_ids]
+        return any("captcha" in str(err).lower() for err in error_ids)
+
+    def _can_retry_with_new_captcha(self) -> bool:
+        """Return True when a rejected token may be replaced by a fresh one."""
+        if self._captcha_retry_used:
+            return False
+        if not self.captcha_solver or not self.captcha_solver.is_enabled():
+            return False
+        return True
+
+    def _apply_captcha_token(self, body: Optional[Dict], token: str) -> Optional[Dict]:
+        """Return a copy of the request body carrying the given CAPTCHA token."""
+        if not isinstance(body, dict):
+            return body
+        new_body = dict(body)
+        metadata = new_body.get("metadata")
+        metadata = dict(metadata) if isinstance(metadata, dict) else {}
+        metadata["captchaToken"] = token
+        new_body["metadata"] = metadata
+        return new_body
+
     def _request(
         self,
         method: str,
@@ -130,7 +168,38 @@ class BaseSheerIDVerifier:
         body: Optional[Dict] = None,
         timeout: Optional[float] = None,
     ) -> Tuple[object, int]:
-        """Send an HTTP request to SheerID API and return (parsed_data, status_code)."""
+        """Send an HTTP request to SheerID API and return (parsed_data, status_code).
+
+        When SheerID rejects the CAPTCHA token and automatic solving is
+        configured, the request is retried once with a freshly solved token.
+        """
+        data, status = self._send_request(method, url, body, timeout)
+
+        if self._is_captcha_error(data) and self._can_retry_with_new_captcha():
+            logger.warning("SheerID rejected the CAPTCHA token - solving a new one")
+            self._captcha_retry_used = True
+            token = None
+            try:
+                token = self.captcha_solver.solve_hcaptcha()
+            except Exception as e:
+                logger.error("Failed to solve a new CAPTCHA token: %s", e)
+            if token:
+                self.captcha_token = token
+                self._manual_captcha_token = False
+                data, status = self._send_request(
+                    method, url, self._apply_captcha_token(body, token), timeout
+                )
+
+        return data, status
+
+    def _send_request(
+        self,
+        method: str,
+        url: str,
+        body: Optional[Dict] = None,
+        timeout: Optional[float] = None,
+    ) -> Tuple[object, int]:
+        """Perform the raw HTTP request and decode the JSON payload."""
         headers = {"Content-Type": "application/json"}
         try:
             response = self.http_client.request(
@@ -175,7 +244,8 @@ class BaseSheerIDVerifier:
             f"{self.my_sheerid_url}/rest/v2/verification/{verification_id}",
         )
 
-    def extract_reward_code(self, status_data: object) -> Optional[str]:
+    @staticmethod
+    def extract_reward_code(status_data: object) -> Optional[str]:
         """Extract reward code from verification status response."""
         if not isinstance(status_data, dict):
             return None

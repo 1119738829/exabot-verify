@@ -238,12 +238,27 @@ class MySQLDatabase:
                 """
             )
 
+            # Runtime settings table (e.g. per-platform program IDs)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    setting_key VARCHAR(100) PRIMARY KEY,
+                    setting_value TEXT,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """
+            )
+
         logger.info("MySQL database tables initialized")
 
     def create_user(
         self, user_id: int, username: str, full_name: str, invited_by: Optional[int] = None
     ) -> bool:
         """Create a new user and award referral bonus if applicable."""
+        # Prevent self-referral credit farming
+        if invited_by is not None and invited_by == user_id:
+            invited_by = None
+
         try:
             with self._managed_cursor() as cursor:
                 cursor.execute(
@@ -275,6 +290,87 @@ class MySQLDatabase:
         except Exception as e:
             logger.error("Failed to create user: %s", e)
             return False
+
+    def update_user_profile(self, user_id: int, username: str, full_name: str) -> bool:
+        """Update a user's cached profile information."""
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
+                    (username, full_name, user_id),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to update user profile: %s", e)
+            return False
+
+    def get_setting(self, key: str) -> Optional[str]:
+        """Return a runtime setting value (or None when it is not set)."""
+        if not key:
+            return None
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT setting_value FROM settings WHERE setting_key = %s",
+                    (key,),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    return None
+                value = row.get("setting_value") if isinstance(row, dict) else row[0]
+                return value
+        except Exception as e:
+            logger.error("Failed to read setting '%s': %s", key, e)
+            return None
+
+    def set_setting(self, key: str, value: str) -> bool:
+        """Create or update a runtime setting."""
+        if not key:
+            return False
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO settings (setting_key, setting_value, updated_at)
+                    VALUES (%s, %s, NOW())
+                    ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()
+                    """,
+                    (key, value),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to store setting '%s': %s", key, e)
+            return False
+
+    def delete_setting(self, key: str) -> bool:
+        """Delete a runtime setting."""
+        if not key:
+            return False
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM settings WHERE setting_key = %s",
+                    (key,),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to delete setting '%s': %s", key, e)
+            return False
+
+    def get_settings(self) -> Dict[str, str]:
+        """Return all runtime settings as a key/value mapping."""
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute("SELECT setting_key, setting_value FROM settings")
+                rows = cursor.fetchall() or []
+            return {
+                row["setting_key"]: row["setting_value"]
+                for row in rows
+                if isinstance(row, dict)
+            }
+        except Exception as e:
+            logger.error("Failed to read settings: %s", e)
+            return {}
 
     def get_user(self, user_id: int) -> Optional[Dict]:
         """Fetch user record by user_id."""
@@ -374,7 +470,8 @@ class MySQLDatabase:
                     """,
                     (amount, user_id, amount),
                 )
-            return True
+                # rowcount == 0 means the balance was insufficient
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Failed to deduct balance: %s", e)
             return False
@@ -413,7 +510,8 @@ class MySQLDatabase:
                     """,
                     (CHECKIN_REWARD, user_id),
                 )
-            return True
+                # rowcount == 0 means the user already checked in today
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Check-in failed: %s", e)
             return False

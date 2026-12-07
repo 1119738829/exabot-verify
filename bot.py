@@ -17,6 +17,7 @@ from handlers.user_commands import (
     checkin_command,
     invite_command,
     use_command,
+    history_command,
 )
 from handlers.verify_commands import (
     verify_command,
@@ -26,6 +27,7 @@ from handlers.verify_commands import (
     verify5_command,
     verify6_command,
     getV4Code_command,
+    check_command,
 )
 from handlers.admin_commands import (
     addbalance_command,
@@ -35,7 +37,13 @@ from handlers.admin_commands import (
     genkey_command,
     listkeys_command,
     broadcast_command,
+    programs_command,
+    setprogram_command,
+    resetprogram_command,
+    health_command,
 )
+from utils import platforms
+from utils.captcha_solver import reset_solver_cache
 from utils.concurrency import start_load_monitoring, stop_load_monitoring
 
 # Configure logging
@@ -63,11 +71,61 @@ async def error_handler(update: object, context) -> None:
 
 async def _async_main() -> None:
     """Async main entry point."""
+    if not BOT_TOKEN:
+        raise SystemExit(
+            "BOT_TOKEN is not configured. Set the BOT_TOKEN environment variable "
+            "(e.g. in .env) and restart the bot."
+        )
+
     db: Optional[Database] = None
     application: Optional[Application] = None
 
     try:
         db = Database()
+
+        # Load program ID overrides stored in the database (set via /setprogram)
+        try:
+            stored_settings = db.get_settings()
+            applied = platforms.sync_overrides_from_settings(stored_settings)
+            if applied:
+                logger.info("Loaded %s program ID override(s) from the database", applied)
+        except Exception as e:
+            logger.warning("Failed to load stored program ID overrides: %s", e)
+
+        # Warn about platforms with a missing or malformed program ID
+        for info in platforms.describe_platforms():
+            if not info["valid_program_id"]:
+                logger.warning(
+                    "Platform %s (%s) has an invalid programId (%r); "
+                    "set %s in .env or use /setprogram",
+                    info["key"],
+                    info["command"],
+                    info["program_id"],
+                    info["program_id_env"],
+                )
+
+        # Report the CAPTCHA auto-solving state (API keys are never logged)
+        for info in platforms.describe_platforms():
+            service = info["captcha_service"]
+            if service == "(disabled)":
+                continue
+            if info["captcha_api_key_set"] and info["captcha_sitekey_set"]:
+                logger.info(
+                    "CAPTCHA auto-solving ready for %s (service=%s)", info["key"], service
+                )
+            else:
+                missing = []
+                if not info["captcha_api_key_set"]:
+                    missing.append("API key")
+                if not info["captcha_sitekey_set"]:
+                    missing.append("site key")
+                logger.warning(
+                    "CAPTCHA service %s is configured for %s but the %s is missing; "
+                    "users will have to pass a manual CAPTCHA token",
+                    service,
+                    info["key"],
+                    " and ".join(missing),
+                )
 
         application = (
             Application.builder()
@@ -86,6 +144,7 @@ async def _async_main() -> None:
         application.add_handler(CommandHandler("qd", partial(checkin_command, db=db)))
         application.add_handler(CommandHandler("invite", partial(invite_command, db=db)))
         application.add_handler(CommandHandler("use", partial(use_command, db=db)))
+        application.add_handler(CommandHandler("history", partial(history_command, db=db)))
 
         # Register verification commands
         application.add_handler(CommandHandler("verify", partial(verify_command, db=db)))
@@ -95,6 +154,7 @@ async def _async_main() -> None:
         application.add_handler(CommandHandler("verify5", partial(verify5_command, db=db)))
         application.add_handler(CommandHandler("verify6", partial(verify6_command, db=db)))
         application.add_handler(CommandHandler("getV4Code", partial(getV4Code_command, db=db)))
+        application.add_handler(CommandHandler("check", partial(check_command, db=db)))
 
         # Register admin commands
         application.add_handler(CommandHandler("addbalance", partial(addbalance_command, db=db)))
@@ -104,6 +164,10 @@ async def _async_main() -> None:
         application.add_handler(CommandHandler("genkey", partial(genkey_command, db=db)))
         application.add_handler(CommandHandler("listkeys", partial(listkeys_command, db=db)))
         application.add_handler(CommandHandler("broadcast", partial(broadcast_command, db=db)))
+        application.add_handler(CommandHandler("programs", partial(programs_command, db=db)))
+        application.add_handler(CommandHandler("health", partial(health_command, db=db)))
+        application.add_handler(CommandHandler("setprogram", partial(setprogram_command, db=db)))
+        application.add_handler(CommandHandler("resetprogram", partial(resetprogram_command, db=db)))
 
         # Register error handler
         application.add_error_handler(error_handler)
@@ -138,6 +202,7 @@ async def _async_main() -> None:
         if db:
             db.close_pool()
             logger.info("Database connection pool closed.")
+        reset_solver_cache()
 
 
 def main():

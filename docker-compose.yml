@@ -1,24 +1,83 @@
 services:
+  # MySQL database (remove this service and set MYSQL_HOST to use an external DB)
+  db:
+    image: mysql:8.0
+    container_name: exabot-mysql
+    restart: unless-stopped
+
+    environment:
+      - TZ=Asia/Shanghai
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-exabot_verify}
+      - MYSQL_USER=${MYSQL_USER:-exabot_user}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
+      - MYSQL_ROOT_PASSWORD=${MYSQL_ROOT_PASSWORD:-change_me_root_password}
+
+    volumes:
+      - mysql_data:/var/lib/mysql
+
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "localhost"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "3"
+
   exabot:
     build: .
     container_name: exabot-tgbot
     restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
 
     # 环境变量
     environment:
       - TZ=Asia/Shanghai
       - PYTHONUNBUFFERED=1
       # Telegram Bot 配置
-      - BOT_TOKEN=${BOT_TOKEN}
+      - BOT_TOKEN=${BOT_TOKEN:?set BOT_TOKEN in .env}
       - CHANNEL_USERNAME=${CHANNEL_USERNAME:-pk_oa}
       - CHANNEL_URL=${CHANNEL_URL:-https://t.me/pk_oa}
       - ADMIN_USER_ID=${ADMIN_USER_ID}
-      # MySQL配置
-      - MYSQL_HOST=${MYSQL_HOST:-localhost}
+      # MySQL配置 (MYSQL_HOST=db 使用上方数据库服务；外部数据库请设置为实际主机)
+      - MYSQL_HOST=${MYSQL_HOST:-db}
       - MYSQL_PORT=${MYSQL_PORT:-3306}
       - MYSQL_USER=${MYSQL_USER:-exabot_user}
-      - MYSQL_PASSWORD=${MYSQL_PASSWORD}
+      - MYSQL_PASSWORD=${MYSQL_PASSWORD:?set MYSQL_PASSWORD in .env}
       - MYSQL_DATABASE=${MYSQL_DATABASE:-exabot_verify}
+
+      # CAPTCHA solving (optional: capsolver / 2captcha / anticaptcha / capmonster)
+      - CAPTCHA_SERVICE=${CAPTCHA_SERVICE:-}
+      - CAPTCHA_API_KEY=${CAPTCHA_API_KEY:-}
+      - CAPSOLVER_API_KEY=${CAPSOLVER_API_KEY:-}
+      - TWOCAPTCHA_API_KEY=${TWOCAPTCHA_API_KEY:-}
+      - ANTICAPTCHA_API_KEY=${ANTICAPTCHA_API_KEY:-}
+      - CAPMONSTER_API_KEY=${CAPMONSTER_API_KEY:-}
+      - CAPTCHA_SOLVE_TIMEOUT=${CAPTCHA_SOLVE_TIMEOUT:-120}
+      - CAPTCHA_SOLVE_INTERVAL=${CAPTCHA_SOLVE_INTERVAL:-2}
+      - CAPTCHA_TASK_TYPE=${CAPTCHA_TASK_TYPE:-auto}
+      - CAPTCHA_PAGE_ACTION=${CAPTCHA_PAGE_ACTION:-verify}
+      - CAPSOLVER_API_BASE=${CAPSOLVER_API_BASE:-https://api.capsolver.com}
+      - CAPTCHA_TASK_EXTRA=${CAPTCHA_TASK_EXTRA:-}
+      - SHEERID_CAPTCHA_SITEKEY=${SHEERID_CAPTCHA_SITEKEY:-}
+      - SHEERID_CAPTCHA_PAGE_URL=${SHEERID_CAPTCHA_PAGE_URL:-https://services.sheerid.com/verify/}
+
+      # Per-platform program IDs (leave empty to use the shipped defaults)
+      - SHEERID_PROGRAM_ID_ONE=${SHEERID_PROGRAM_ID_ONE:-}
+      - SHEERID_PROGRAM_ID_K12=${SHEERID_PROGRAM_ID_K12:-}
+      - SHEERID_PROGRAM_ID_SPOTIFY=${SHEERID_PROGRAM_ID_SPOTIFY:-}
+      - SHEERID_PROGRAM_ID_BOLT=${SHEERID_PROGRAM_ID_BOLT:-}
+      - SHEERID_PROGRAM_ID_YOUTUBE=${SHEERID_PROGRAM_ID_YOUTUBE:-}
+      - SHEERID_PROGRAM_ID_MILITARY=${SHEERID_PROGRAM_ID_MILITARY:-}
+
+      # Concurrency tuning (optional)
+      - VERIFY_MAX_CONCURRENCY=${VERIFY_MAX_CONCURRENCY:-}
 
     # 日志持久化
     volumes:
@@ -31,5 +90,5 @@ services:
         max-size: "10m"
         max-file: "3"
 
-    # 网络模式
-    network_mode: bridge
+volumes:
+  mysql_data:

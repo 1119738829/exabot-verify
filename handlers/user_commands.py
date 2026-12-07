@@ -29,18 +29,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
 
     if db.user_exists(user_id):
         # Update profile info if changed
-        try:
-            conn = db._get_conn()
-            cursor = conn.cursor()
-            cursor.execute(
-                "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
-                (username, full_name, user_id),
-            )
-            conn.commit()
-            cursor.close()
-            db._release_conn(conn)
-        except Exception as e:
-            logger.warning("Failed to update user profile: %s", e)
+        if not db.update_user_profile(user_id, username, full_name):
+            logger.warning("Failed to update profile for user %s", user_id)
 
         await update.message.reply_text(
             f"Welcome back, {full_name}!\n"
@@ -53,9 +43,12 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
     if context.args:
         try:
             invited_by = int(context.args[0])
-            if not db.user_exists(invited_by):
-                invited_by = None
         except Exception:
+            invited_by = None
+        if invited_by == user_id:
+            # Ignore self-referral attempts
+            invited_by = None
+        elif invited_by is not None and not db.user_exists(invited_by):
             invited_by = None
 
     if db.create_user(user_id, username, full_name, invited_by):
@@ -153,6 +146,51 @@ async def invite_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db:
         f"🎁 Your personal invite link:\n{invite_link}\n\n"
         f"You will receive {INVITE_REWARD} credit(s) for each successful registration."
     )
+
+
+async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /history command - show the user's recent verifications."""
+    if await reject_group_command(update):
+        return
+
+    user_id = update.effective_user.id
+
+    if db.is_user_blocked(user_id):
+        await update.message.reply_text("You are blocked and cannot use this feature.")
+        return
+
+    if not db.user_exists(user_id):
+        await update.message.reply_text("Please register first using /start.")
+        return
+
+    records = db.get_user_verifications(user_id) or []
+    if not records:
+        await update.message.reply_text(
+            "📭 No verifications yet.\n"
+            "Use /verify, /verify2, /verify3, /verify4, /verify5 or /verify6 to start one."
+        )
+        return
+
+    status_icons = {
+        "success": "✅",
+        "pending": "⏳",
+        "failed": "❌",
+    }
+
+    lines = ["🧾 Your recent verifications", ""]
+    for record in records[:10]:
+        icon = status_icons.get(record.get("status"), "•")
+        created = record.get("created_at") or ""
+        vtype = record.get("verification_type") or "unknown"
+        vid = record.get("verification_id") or ""
+        lines.append(
+            f"{icon} {created} - {vtype} [{record.get('status', 'unknown')}]\n"
+            f"   id: {vid}"
+        )
+
+    lines.append("")
+    lines.append("Use /check <verification_id> to query the live status.")
+    await update.message.reply_text("\n".join(lines))
 
 
 async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):

@@ -31,8 +31,8 @@ def get_about_message() -> str:
         "🤖 SheerID Verification Bot\n"
         "\n"
         "Features:\n"
-        "- Automated SheerID student/teacher verification\n"
-        "- Supports Gemini One Pro, ChatGPT Teacher K12, Spotify Student, YouTube Student, and Bolt.new Teacher\n"
+        "- Automated SheerID student/teacher/military verification\n"
+        "- Supports Gemini One Pro, ChatGPT Teacher K12, Spotify Student, YouTube Student, Bolt.new Teacher, and ChatGPT Military\n"
         "\n"
         "Credits:\n"
         f"- Registration bonus: +{REGISTER_REWARD} credit(s)\n"
@@ -43,7 +43,7 @@ def get_about_message() -> str:
         "\n"
         "Usage:\n"
         "1. Start verification on the web page and copy the full verification URL\n"
-        "2. Send /verify, /verify2, /verify3, /verify4, or /verify5 followed by the URL\n"
+        "2. Send /verify, /verify2, /verify3, /verify4, /verify5, or /verify6 followed by the URL\n"
         "3. Wait for processing to complete\n"
         "4. Bolt.new fetches the code automatically; use /getV4Code <verification_id> to query manually\n"
         "\n"
@@ -70,6 +70,8 @@ def get_help_message(is_admin: bool = False) -> str:
         f"/verify5 <url> - YouTube Student Premium verification (-{VERIFY_COST} credit(s))\n"
         f"/verify6 <url> - ChatGPT Military verification (-{VERIFY_COST} credit(s))\n"
         "/getV4Code <verification_id> - Fetch Bolt.new verification code\n"
+        "/check <verification_id> - Check the status of any verification\n"
+        "/history - Show your recent verifications\n"
         "/help - Show this help message\n"
         f"Troubleshooting guide: {HELP_NOTION_URL}\n"
     )
@@ -84,6 +86,10 @@ def get_help_message(is_admin: bool = False) -> str:
             "/genkey <key> <credits> [max_uses] [expire_days] - Generate redeem key\n"
             "/listkeys - List redeem keys\n"
             "/broadcast <text> - Broadcast message to all users\n"
+            "/programs - Show platform program IDs and CAPTCHA status\n"
+            "/health - Show database, CAPTCHA and concurrency status\n"
+            "/setprogram <platform> <program_id> - Update a platform program ID\n"
+            "/resetprogram <platform> - Remove a program ID override\n"
         )
 
     return msg

@@ -1,6 +1,7 @@
 """Concurrency Control Utilities"""
 import asyncio
 import logging
+import os
 from typing import Dict
 
 import psutil
@@ -8,8 +9,25 @@ import psutil
 logger = logging.getLogger(__name__)
 
 
+def _env_int(name: str) -> int:
+    """Read a positive integer from the environment (0 when unset/invalid)."""
+    raw = os.getenv(name)
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        logger.warning("Ignoring invalid %s=%r", name, raw)
+        return 0
+    return value if value > 0 else 0
+
+
 def _calculate_max_concurrency() -> int:
     """Calculate maximum total concurrency from CPU count and RAM."""
+    override = _env_int("VERIFY_MAX_CONCURRENCY")
+    if override:
+        logger.info("Using VERIFY_MAX_CONCURRENCY=%s", override)
+        return override
     try:
         cpu_count = psutil.cpu_count() or 4
         memory_gb = psutil.virtual_memory().total / (1024 ** 3)
@@ -40,6 +58,7 @@ _KNOWN_VERIFICATION_TYPES = (
     "spotify_student",
     "youtube_student",
     "bolt_teacher",
+    "chatgpt_military",
 )
 
 # Lazily create semaphores so they bind to the active event loop
@@ -48,6 +67,14 @@ _per_type_limits: Dict[str, int] = {}
 
 
 def _default_limit_for(verification_type: str) -> int:
+    """Return the concurrency limit for a verification type.
+
+    The limit can be pinned per type with ``VERIFY_CONCURRENCY_<TYPE>``
+    (for example ``VERIFY_CONCURRENCY_SPOTIFY_STUDENT=4``).
+    """
+    override = _env_int(f"VERIFY_CONCURRENCY_{verification_type.upper()}")
+    if override:
+        return override
     divisor = 5 if verification_type in _KNOWN_VERIFICATION_TYPES else 3
     return max(1, _base_concurrency // divisor)
 
