@@ -148,6 +148,51 @@ async def invite_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db:
     )
 
 
+async def history_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /history command - show the user's recent verifications."""
+    if await reject_group_command(update):
+        return
+
+    user_id = update.effective_user.id
+
+    if db.is_user_blocked(user_id):
+        await update.message.reply_text("You are blocked and cannot use this feature.")
+        return
+
+    if not db.user_exists(user_id):
+        await update.message.reply_text("Please register first using /start.")
+        return
+
+    records = db.get_user_verifications(user_id) or []
+    if not records:
+        await update.message.reply_text(
+            "📭 No verifications yet.\n"
+            "Use /verify, /verify2, /verify3, /verify4, /verify5 or /verify6 to start one."
+        )
+        return
+
+    status_icons = {
+        "success": "✅",
+        "pending": "⏳",
+        "failed": "❌",
+    }
+
+    lines = ["🧾 Your recent verifications", ""]
+    for record in records[:10]:
+        icon = status_icons.get(record.get("status"), "•")
+        created = record.get("created_at") or ""
+        vtype = record.get("verification_type") or "unknown"
+        vid = record.get("verification_id") or ""
+        lines.append(
+            f"{icon} {created} - {vtype} [{record.get('status', 'unknown')}]\n"
+            f"   id: {vid}"
+        )
+
+    lines.append("")
+    lines.append("Use /check <verification_id> to query the live status.")
+    await update.message.reply_text("\n".join(lines))
+
+
 async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /use command - redeem a key."""
     if await reject_group_command(update):

@@ -28,7 +28,9 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 | `/verify5` | YouTube Premium Student | Student Verification | ✅ Complete |
 | `/verify6` | ChatGPT Military | Military Verification | ✅ Complete |
 
-> **⚠️ Important**: Module `programId` values may be updated periodically. Please check and update the corresponding module's `config.py` before use. See the "Configuration" section below.
+> **⚠️ Important**: SheerID `programId` values are updated periodically. Each platform can be
+> updated independently - set `SHEERID_PROGRAM_ID_<PLATFORM>` in `.env` or use the admin
+> command `/setprogram` (takes effect immediately). See "Updating programId" below.
 
 ### ✨ Core Features
 
@@ -38,7 +40,9 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - 🔐 **Secure & Reliable**: MySQL database with environment variable configuration
 - ⚡ **Concurrency Control**: Smart management of concurrent requests for stability
 - 👥 **Management Features**: Complete user management and credit management system
-- 🔐 **CAPTCHA Support**: Manual token or automatic solving (2captcha) for SheerID 2026 API
+- 🔐 **CAPTCHA Support**: Manual token or automatic solving (CapSolver, 2captcha, Anti-Captcha, CapMonster) for the SheerID 2026 API
+- 🧩 **Per-platform program IDs**: every platform has its own configurable SheerID `programId` (.env or live admin command)
+- 🔁 **Automatic CAPTCHA retry**: a rejected token is re-solved once and the request is retried
 - 🔄 **Graceful Shutdown**: Clean shutdown on SIGINT/SIGTERM signals
 - 📊 **Connection Pooling**: MySQL connection pool for better performance
 - 🧩 **Modular Design**: Shared base class for all verification modules
@@ -54,6 +58,23 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - Added context manager support for all verifier classes
 - Enhanced security with sensitive data masking in logs
 - Project renamed from tgbot-verify to ExaBot-verify
+
+### 🚀 What's New in v2.1.0 (platform control & CAPTCHA automation)
+
+- **CapSolver integration** (plus Anti-Captcha and CapMonster) - the API key is read from
+  `.env` (`CAPSOLVER_API_KEY` or `CAPTCHA_API_KEY`)
+- **Per-platform program IDs** - every platform resolves its own `programId`
+  (`.env` override, live `/setprogram` command or the shipped default)
+- **Live program ID management** - `/programs`, `/setprogram`, `/resetprogram` admin
+  commands (changes apply instantly, no restart)
+- **Health monitoring** - `/health` reports database, CAPTCHA and concurrency state
+- **Automatic CAPTCHA retry** - a rejected token is re-solved once and the request is
+  retried automatically
+- **Per-platform CAPTCHA settings** - service, API key, site key and page URL can differ
+  per platform
+- **Concurrency tuning** - `VERIFY_MAX_CONCURRENCY` and `VERIFY_CONCURRENCY_<TYPE>`
+- **Verification history** - `/history` for users and `/check <verification_id>` for any platform
+- **New test suite** - 175 tests (unit + socket level CAPTCHA integration tests)
 
 ### 🐞 What's New in v2.0.1 (bug fixes & hardening)
 
@@ -126,6 +147,28 @@ The test suite runs without a database or Telegram account:
 python -m unittest discover -s tests -t . -v
 ```
 
+The suite is split into three kinds of tests:
+
+| Kind | What it verifies | Needs network / API key |
+|------|------------------|-------------------------|
+| Unit tests (`test_captcha_services.py`, ...) | payloads, status handling, error paths with a fake HTTP client | no |
+| Integration tests (`test_captcha_integration.py`) | the **real** solver code over **real TCP sockets** against a local server that implements the CapSolver `createTask`/`getTaskResult` contract | no (localhost only) |
+| Live smoke test | a real `api.capsolver.com` call | **yes** - API key + internet |
+
+To verify the integration against the **real** service (costs provider balance and
+needs outbound network access), use the bundled smoke test:
+
+```bash
+# Show the resolved configuration only (no API call, no cost)
+python scripts/capsolver_smoke_test.py --platform one --dry-run
+
+# Solve one real CAPTCHA and print the token length (the token itself is truncated)
+python scripts/capsolver_smoke_test.py --platform one
+```
+
+The script masks the API key, prints the detected task type and exits with
+`0` (solved), `1` (failed) or `2` (not configured).
+
 ---
 
 ## 🐳 Docker Deployment
@@ -170,6 +213,8 @@ docker run -d --name exabot-verify --env-file .env -v $(pwd)/logs:/app/logs exab
 /verify5 <url>      # YouTube Student Premium verification
 /verify6 <url>      # ChatGPT Military verification
 /getV4Code <id>     # Fetch Bolt.new verification code
+/check <id>         # Check the status of any verification
+/history            # Show your recent verifications
 /help               # View help information
 ```
 
@@ -183,7 +228,33 @@ docker run -d --name exabot-verify --env-file .env -v $(pwd)/logs:/app/logs exab
 /genkey <key> <credits> [uses] [days]        # Generate a redeem key
 /listkeys                                    # View redeem key list
 /broadcast <text>                            # Broadcast message to all users
+/programs                                    # Show program IDs + CAPTCHA status per platform
+/health                                      # Database, CAPTCHA and concurrency health
+/setprogram <platform> <program_id>          # Update a platform program ID (no restart)
+/resetprogram <platform>                     # Remove a program ID override
 ```
+
+### Program IDs (per platform)
+
+Every platform (`one`, `k12`, `spotify`, `bolt`, `youtube`, `military`) has its own
+SheerID `programId`. The value is resolved in this order:
+
+1. **Runtime override** - `/setprogram <platform> <program_id>` (stored in the database, active immediately)
+2. **Environment variable** - `SHEERID_PROGRAM_ID_<PLATFORM>` in `.env`
+3. **Default** - the value shipped in `<platform>/config.py`
+
+```env
+SHEERID_PROGRAM_ID_ONE=67c8c14f5f17a83b745e3f82
+SHEERID_PROGRAM_ID_K12=68d47554aa292d20b9bec8f7
+SHEERID_PROGRAM_ID_SPOTIFY=63fd266996552d469aea40e1
+SHEERID_PROGRAM_ID_BOLT=68cc6a2e64f55220de204448
+SHEERID_PROGRAM_ID_YOUTUBE=67c8c14f5f17a83b745e3f82
+SHEERID_PROGRAM_ID_MILITARY=68d47554aa292d20b9bec8f7
+```
+
+Invalid values (anything other than 24 hexadecimal characters) are rejected and the
+default is used instead, so a typo can never break a verification flow.
+Use `/programs` to check the active ID and its source for every platform.
 
 ### Usage Flow
 
@@ -215,10 +286,15 @@ ExaBot-verify/
 ├── youtube/                # YouTube Premium module
 ├── Boltnew/                # Bolt.new module
 ├── military/               # ChatGPT Military module
+├── scripts/                # Manual tooling (not used by the bot at runtime)
+│   └── capsolver_smoke_test.py  # real API smoke test (costs provider balance)
+├── tests/                  # Test suite (unittest, no external services needed)
 └── utils/                  # Utility functions
     ├── messages.py
     ├── concurrency.py
     ├── checks.py
+    ├── platforms.py        # Platform registry (program IDs, CAPTCHA settings)
+    ├── captcha_solver.py   # CapSolver / 2captcha / Anti-Captcha / CapMonster
     └── sheerid_base.py     # Shared base class for all verifiers
 ```
 
@@ -239,6 +315,26 @@ ExaBot-verify/
 | `CHANNEL_USERNAME` | ❌ | Channel username (default: pk_oa) |
 | `CHANNEL_URL` | ❌ | Channel link |
 | `MYSQL_PORT` | ❌ | MySQL port (default: 3306) |
+| `CAPTCHA_SERVICE` | ❌ | `capsolver`, `2captcha`, `anticaptcha`, `capmonster` or empty (manual tokens only) |
+| `CAPTCHA_API_KEY` | ❌ | Generic solving API key (fallback for the service specific keys) |
+| `CAPSOLVER_API_KEY` | ❌ | CapSolver API key (takes precedence over `CAPTCHA_API_KEY`) |
+| `TWOCAPTCHA_API_KEY` | ❌ | 2captcha API key (alias: `CAPTCHA_API_KEY_2CAPTCHA`) |
+| `ANTICAPTCHA_API_KEY` | ❌ | Anti-Captcha API key (alias: `CAPTCHA_API_KEY_ANTICAPTCHA`) |
+| `CAPMONSTER_API_KEY` | ❌ | CapMonster API key (alias: `CAPTCHA_API_KEY_CAPMONSTER`) |
+| `CAPTCHA_SOLVE_TIMEOUT` | ❌ | Max seconds to wait for a solved token (default: 120) |
+| `CAPTCHA_SOLVE_INTERVAL` | ❌ | Delay between solver polls in seconds (default: 2) |
+| `CAPTCHA_TASK_TYPE` | ❌ | `auto`, `hcaptcha`, `turnstile` or `recaptcha` (default: auto) |
+| `CAPTCHA_PAGE_ACTION` | ❌ | reCAPTCHA v3 action name sent to the solver (default: `verify`) |
+| `CAPSOLVER_API_BASE` | ❌ | Override the CapSolver API base URL (default: `https://api.capsolver.com`) |
+| `CAPTCHA_TASK_EXTRA` | ❌ | JSON object merged into every solver task, e.g. `{"isInvisible": true}` |
+| `SHEERID_CAPTCHA_SITEKEY` | ❌ | Site key used for automatic solving |
+| `SHEERID_CAPTCHA_PAGE_URL` | ❌ | Page URL used for automatic solving |
+| `SHEERID_PROGRAM_ID_<PLATFORM>` | ❌ | Per-platform SheerID program ID override |
+| `CAPTCHA_SERVICE_<PLATFORM>` | ❌ | Per-platform solving service override |
+| `CAPTCHA_API_KEY_<PLATFORM>` | ❌ | Per-platform solving API key override |
+| `SHEERID_CAPTCHA_SITEKEY_<PLATFORM>` | ❌ | Per-platform site key override |
+| `VERIFY_MAX_CONCURRENCY` | ❌ | Global concurrency cap (default: auto from CPU/RAM) |
+| `VERIFY_CONCURRENCY_<TYPE>` | ❌ | Per verification type concurrency limit |
 
 ### Updating programId
 
@@ -246,9 +342,20 @@ If verification keeps failing, the `programId` may have expired. Update steps:
 
 1. Visit the corresponding service verification page, open browser developer tools (F12) → Network tab
 2. Start the verification flow, look for `https://services.sheerid.com/rest/v2/verification/` requests
-3. Extract the `programId` from the request and update the corresponding module's `config.py`
+3. Extract the `programId` from the request (24 hexadecimal characters)
 
-Files to update: `one/config.py` | `k12/config.py` | `spotify/config.py` | `youtube/config.py` | `Boltnew/config.py` | `military/config.py`
+Then update it in one of three ways - no code change required:
+
+| Method | How | When it applies |
+|--------|-----|-----------------|
+| Live command | `/setprogram spotify <program_id>` | Immediately, stored in the database |
+| Environment | `SHEERID_PROGRAM_ID_SPOTIFY=<program_id>` in `.env` | On restart |
+| Source default | `spotify/config.py` → `PROGRAM_ID` | On restart |
+
+Platform keys: `one`, `k12`, `spotify`, `bolt`, `youtube`, `military`
+(you can also use the command, e.g. `/setprogram /verify3 <program_id>`).
+
+Run `/programs` to see the active ID and its source for every platform.
 
 ### Credit Configuration (config.py)
 
@@ -287,28 +394,89 @@ If no captcha token is provided, credits will be refunded automatically on failu
 
 ### 🤖 Automatic CAPTCHA Solving (Optional Fallback)
 
-The bot can automatically solve CAPTCHA challenges using a third-party solving service (e.g., 2captcha). This is optional — if not configured, users must provide a manual token.
+The bot can automatically solve CAPTCHA challenges with a third-party solving service.
+Supported services: **CapSolver** (`capsolver`), **2captcha**, **Anti-Captcha** and
+**CapMonster**. This is optional — if not configured, users must provide a manual token.
 
-**To enable automatic CAPTCHA solving:**
+**To enable automatic CAPTCHA solving (CapSolver example):**
 
 1. Add these variables to your `.env` file:
 
 ```env
-CAPTCHA_SERVICE=2captcha
-CAPTCHA_API_KEY=your_2captcha_api_key_here
+CAPTCHA_SERVICE=capsolver
+CAPSOLVER_API_KEY=your_capsolver_api_key_here
 CAPTCHA_SOLVE_TIMEOUT=120
+CAPTCHA_SOLVE_INTERVAL=2
+CAPTCHA_TASK_TYPE=auto
 SHEERID_CAPTCHA_SITEKEY=your_sheerid_hcaptcha_sitekey_here
 SHEERID_CAPTCHA_PAGE_URL=https://services.sheerid.com/verify/
 ```
 
-2. Get your API key from [2captcha.com](https://2captcha.com)
-3. Get the SheerID hCaptcha sitekey from the verification page DevTools
+2. Get your API key from [capsolver.com](https://capsolver.com)
+   (or 2captcha.com / anti-captcha.com / capmonster.cloud)
+3. Get the SheerID hCaptcha/Turnstile sitekey from the verification page DevTools
+
+`CAPTCHA_API_KEY` is used as a fallback when no service specific key is set, and
+`CAPTCHA_TASK_TYPE=auto` detects hCaptcha / Cloudflare Turnstile / reCAPTCHA v3 from
+the site key automatically.
+
+**Service API key variables:** each service has its own variable, checked in this order:
+`CAPTCHA_API_KEY_<PLATFORM>` → `CAPTCHA_API_KEY_<SERVICE>` → `CAPSOLVER_API_KEY` /
+`TWOCAPTCHA_API_KEY` / `ANTICAPTCHA_API_KEY` / `CAPMONSTER_API_KEY` → `CAPTCHA_API_KEY`.
+
+**What is sent to CapSolver** (`POST https://api.capsolver.com/createTask`, then
+`POST https://api.capsolver.com/getTaskResult` polling every `CAPTCHA_SOLVE_INTERVAL`
+seconds until `CAPTCHA_SOLVE_TIMEOUT`):
+
+| CAPTCHA type | CapSolver task |
+|--------------|----------------|
+| hCaptcha | `HCaptchaTaskProxyLess` |
+| Cloudflare Turnstile | `AntiTurnstileTaskProxyLess` |
+| reCAPTCHA v3 | `ReCaptchaV3TaskProxyLess` (+ `pageAction`) |
+
+**Per-platform overrides** (each platform can use a different service, key or site key):
+
+```env
+CAPTCHA_SERVICE_SPOTIFY=capsolver
+CAPTCHA_API_KEY_SPOTIFY=your_key_here
+SHEERID_CAPTCHA_SITEKEY_YOUTUBE=your_sitekey
+SHEERID_CAPTCHA_PAGE_URL_SPOTIFY=https://services.sheerid.com/verify/spotify-student/
+```
 
 **How it works:**
 - If a user provides a manual CAPTCHA token as the 2nd argument, it is used directly.
 - If no manual token is provided, the bot attempts automatic solving via the configured service.
+- When SheerID rejects a token (`invalidCaptchaToken`), the bot solves a **new** token
+  once and retries the request automatically.
 - Automatic solving typically takes 30-120 seconds.
 - Credits are refunded if CAPTCHA solving fails.
+- API keys are only read from the environment: they are never written to the database,
+  never printed in logs and never echoed back to Telegram users (`/programs` only reports
+  `api key: set|missing`).
+
+**Error handling:** `errorId != 0` answers are logged with their `errorCode` /
+`errorDescription` and abort the attempt (no retry, so a bad key or an empty balance is
+not hammered). Network errors, HTTP 429 and 5xx answers while polling are retried up to
+3 times in a row (`max_transient_errors`) because the task was already paid for. A
+non-JSON answer, an unknown `status` or a `ready` status without a token is treated as a
+failure. Every failure returns `None`, so the caller refunds the user's credit.
+
+**Provider specific options:** `CAPTCHA_TASK_EXTRA` is a JSON object merged into every
+task payload (mandatory fields always win), e.g. `CAPTCHA_TASK_EXTRA={"isInvisible": true}`
+for an invisible hCaptcha widget. Invalid JSON is ignored with a warning, so a typo can
+never break verification.
+
+**Endpoints used:** `POST https://api.capsolver.com/createTask` and
+`POST https://api.capsolver.com/getTaskResult` (the base URL can be overridden with
+`CAPSOLVER_API_BASE`). The API key travels only in the request body (`clientKey`), never
+in a URL, a log line or a Telegram message.
+
+**Concurrency tuning (optional):**
+
+```env
+VERIFY_MAX_CONCURRENCY=20          # global cap
+VERIFY_CONCURRENCY_SPOTIFY_STUDENT=4  # per verification type
+```
 
 ---
 

@@ -16,6 +16,7 @@ from k12.sheerid_verifier import SheerIDVerifier as K12Verifier
 from military.sheerid_verifier import SheerIDVerifier as MilitaryVerifier
 from one.sheerid_verifier import SheerIDVerifier as OneVerifier
 from spotify.sheerid_verifier import SheerIDVerifier as SpotifyVerifier
+from utils import platforms
 from utils.checks import reject_group_command
 from utils.messages import get_insufficient_balance_message, get_verify_usage_message
 from youtube.sheerid_verifier import SheerIDVerifier as YouTubeVerifier
@@ -96,19 +97,33 @@ async def _handle_standard_verification(
 
     # Proactive CAPTCHA info message
     if not captcha_token:
-        await update.message.reply_text(
-            "🔐 **CAPTCHA Notice:**\n"
-            "SheerID now requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
-            "💡 **Option 1 - Manual token:**\n"
-            f"Solve the CAPTCHA in your browser, extract the token from DevTools → Network tab,\n"
-            f"then retry with:\n"
-            f"`{command_name} <verification_url> <captcha_token>`\n\n"
-            "🤖 **Option 2 - Automatic solving:**\n"
-            "If the bot admin has configured CAPTCHA auto-solving (2captcha/etc.),\n"
-            "the bot will attempt to solve it automatically.\n\n"
-            "Credits will be refunded if verification fails.",
-            parse_mode="Markdown",
-        )
+        platform = platforms.platform_for_verification_type(verification_type)
+        platform_key = platform.key if platform else None
+        if platforms.is_captcha_ready(platform_key):
+            service = platforms.get_captcha_service(platform_key)
+            await update.message.reply_text(
+                "🔐 **CAPTCHA Notice:**\n"
+                "SheerID requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
+                f"🤖 **Automatic solving is enabled** ({service}).\n"
+                "The bot solves the CAPTCHA for you - you do not need to pass a token.\n\n"
+                "Credits will be refunded if verification fails.",
+                parse_mode="Markdown",
+            )
+        else:
+            await update.message.reply_text(
+                "🔐 **CAPTCHA Notice:**\n"
+                "SheerID now requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
+                "💡 **Option 1 - Manual token:**\n"
+                f"Solve the CAPTCHA in your browser, extract the token from DevTools → Network tab,\n"
+                f"then retry with:\n"
+                f"`{command_name} <verification_url> <captcha_token>`\n\n"
+                "🤖 **Option 2 - Automatic solving:**\n"
+                "If the bot admin has configured CAPTCHA auto-solving "
+                "(capsolver / 2captcha / anticaptcha / capmonster),\n"
+                "the bot will attempt to solve it automatically.\n\n"
+                "Credits will be refunded if verification fails.",
+                parse_mode="Markdown",
+            )
 
     semaphore = get_verification_semaphore(verification_type)
 
@@ -508,8 +523,13 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         )
 
 
-async def getV4Code_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
-    """Handle /getV4Code command - fetch Bolt.new Teacher reward code."""
+async def _handle_status_query(
+    update: Update,
+    context: ContextTypes.DEFAULT_TYPE,
+    db: Database,
+    command_name: str,
+):
+    """Shared implementation for the status commands (/getV4Code, /check)."""
     if await reject_group_command(update):
         return
 
@@ -525,9 +545,9 @@ async def getV4Code_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
     if not context.args:
         await update.message.reply_text(
-            "Usage: /getV4Code <verification_id>\n\n"
-            "Example: /getV4Code 6929436b50d7dc18638890d0\n\n"
-            "The verification_id is returned by /verify4."
+            f"Usage: {command_name} <verification_id>\n\n"
+            f"Example: {command_name} 6929436b50d7dc18638890d0\n\n"
+            "The verification_id is returned by the verification commands."
         )
         return
 
@@ -583,9 +603,19 @@ async def getV4Code_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
                 )
 
     except Exception as e:
-        logger.error("Failed to fetch Bolt.new verification code: %s", e)
+        logger.error("Failed to fetch verification status: %s", e)
         await _safe_edit_text(
             processing_msg,
             f"❌ An error occurred while querying: {str(e)}\n\n"
             "Please try again later or contact an admin.",
         )
+
+
+async def getV4Code_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /getV4Code command - fetch Bolt.new Teacher reward code."""
+    await _handle_status_query(update, context, db, "/getV4Code")
+
+
+async def check_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /check command - fetch the status of any verification."""
+    await _handle_status_query(update, context, db, "/check")

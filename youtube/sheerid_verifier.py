@@ -3,7 +3,8 @@ import logging
 import time
 from typing import Dict, Optional
 
-from utils.captcha_solver import CaptchaSolver
+from utils.captcha_solver import CaptchaSolver, get_solver
+from utils.platforms import get_program_id
 from utils.sheerid_base import BaseSheerIDVerifier
 
 from . import config
@@ -18,26 +19,21 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Global CAPTCHA solver instance (auto-solving fallback)
-_captcha_solver = CaptchaSolver(
-    service=config.CAPTCHA_SERVICE,
-    api_key=config.CAPTCHA_API_KEY,
-    timeout=config.CAPTCHA_SOLVE_TIMEOUT,
-    sitekey=config.SHEERID_CAPTCHA_SITEKEY,
-    page_url=config.SHEERID_CAPTCHA_PAGE_URL,
-)
+# CAPTCHA solvers are created lazily per platform (see utils.captcha_solver)
 
 
 class SheerIDVerifier(BaseSheerIDVerifier):
     """SheerID student identity verifier for YouTube Student Premium."""
 
+    PLATFORM_KEY = "youtube"
+
     def __init__(self, verification_id: str):
         super().__init__(
             verification_id=verification_id,
-            program_id=config.PROGRAM_ID,
+            program_id=get_program_id(self.PLATFORM_KEY),
             base_url=config.SHEERID_BASE_URL,
             my_sheerid_url=config.MY_SHEERID_URL,
-            captcha_solver=_captcha_solver,
+            captcha_solver=get_solver(self.PLATFORM_KEY),
         )
 
     def verify(
@@ -113,7 +109,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     {
                         "marketConsentValue": False,
                         "refererUrl": (
-                            f"{config.SHEERID_BASE_URL}/verify/{config.PROGRAM_ID}/"
+                            f"{config.SHEERID_BASE_URL}/verify/{self.program_id}/"
                             f"?verificationId={self.verification_id}"
                         ),
                         "verificationId": self.verification_id,

@@ -2,7 +2,8 @@
 import logging
 from typing import Dict, Optional
 
-from utils.captcha_solver import CaptchaSolver
+from utils.captcha_solver import CaptchaSolver, get_solver
+from utils.platforms import get_program_id
 from utils.sheerid_base import BaseSheerIDVerifier
 
 from k12 import config
@@ -18,32 +19,27 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 # Configuration constants
-PROGRAM_ID = config.PROGRAM_ID
+PROGRAM_ID = get_program_id("k12")  # dynamic; kept for backwards compatibility
 SHEERID_BASE_URL = config.SHEERID_BASE_URL
 MY_SHEERID_URL = config.MY_SHEERID_URL
 SCHOOLS = config.SCHOOLS
 DEFAULT_SCHOOL_ID = config.DEFAULT_SCHOOL_ID
 
-# Global CAPTCHA solver instance (auto-solving fallback)
-_captcha_solver = CaptchaSolver(
-    service=config.CAPTCHA_SERVICE,
-    api_key=config.CAPTCHA_API_KEY,
-    timeout=config.CAPTCHA_SOLVE_TIMEOUT,
-    sitekey=config.SHEERID_CAPTCHA_SITEKEY,
-    page_url=config.SHEERID_CAPTCHA_PAGE_URL,
-)
+# CAPTCHA solvers are created lazily per platform (see utils.captcha_solver)
 
 
 class SheerIDVerifier(BaseSheerIDVerifier):
     """SheerID teacher identity verifier for ChatGPT Teacher K12."""
 
+    PLATFORM_KEY = "k12"
+
     def __init__(self, verification_id: str):
         super().__init__(
             verification_id=verification_id,
-            program_id=config.PROGRAM_ID,
+            program_id=get_program_id(self.PLATFORM_KEY),
             base_url=config.SHEERID_BASE_URL,
             my_sheerid_url=config.MY_SHEERID_URL,
-            captcha_solver=_captcha_solver,
+            captcha_solver=get_solver(self.PLATFORM_KEY),
         )
 
     def verify(
@@ -122,7 +118,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     {
                         "marketConsentValue": False,
                         "refererUrl": (
-                            f"{SHEERID_BASE_URL}/verify/{PROGRAM_ID}/"
+                            f"{SHEERID_BASE_URL}/verify/{self.program_id}/"
                             f"?verificationId={self.verification_id}"
                         ),
                         "verificationId": self.verification_id,

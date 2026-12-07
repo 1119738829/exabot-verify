@@ -9,9 +9,171 @@ from telegram.ext import ContextTypes
 
 from config import ADMIN_USER_ID
 from database_mysql import Database
+from utils import platforms
 from utils.checks import reject_group_command
+from utils.concurrency import get_concurrency_stats
 
 logger = logging.getLogger(__name__)
+
+
+def _format_programs_status() -> str:
+    """Build the /programs status message."""
+    lines = ["🧩 Platform status", ""]
+    for info in platforms.describe_platforms():
+        marker = "✅" if info["valid_program_id"] else "⚠️"
+        lines.append(
+            f"{marker} {info['command']} - {info['name']}\n"
+            f"   programId: {info['program_id'] or '(missing)'} "
+            f"[{info['program_id_source']}]\n"
+            f"   captcha: {info['captcha_service']} | "
+            f"api key: {'set' if info['captcha_api_key_set'] else 'missing'} | "
+            f"sitekey: {'set' if info['captcha_sitekey_set'] else 'missing'}"
+        )
+    lines.append("")
+    lines.append(
+        "Program IDs can be changed with:\n"
+        "/setprogram <platform> <program_id>\n"
+        "/resetprogram <platform>"
+    )
+    return "\n".join(lines)
+
+
+async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /health - show database, CAPTCHA and concurrency status."""
+    if await reject_group_command(update):
+        return
+
+    if update.effective_user.id != ADMIN_USER_ID:
+        await update.message.reply_text("You are not authorized to use this command.")
+        return
+
+    db_status = "✅ reachable"
+    try:
+        db.get_user(update.effective_user.id)
+    except Exception as e:
+        db_status = f"❌ unreachable ({e})"
+
+    services = sorted(
+        {
+            platforms.get_captcha_service(p.key)
+            for p in platforms.all_platforms()
+            if platforms.get_captcha_service(p.key)
+        }
+    )
+    captcha_status = (
+        ", ".join(services) if services else "(disabled - manual tokens required)"
+    )
+
+    try:
+        stats = get_concurrency_stats()
+        concurrency_lines = [
+            f"   {vtype}: {info['in_use']}/{info['limit']} in use"
+            for vtype, info in sorted(stats.items())
+        ]
+        concurrency_text = "\n".join(concurrency_lines) or "   (idle)"
+    except Exception as e:
+        concurrency_text = f"   unavailable ({e})"
+
+    await update.message.reply_text(
+        "🩺 Bot health\n\n"
+        f"Database: {db_status}\n"
+        f"CAPTCHA services: {captcha_status}\n"
+        "Concurrency:\n"
+        f"{concurrency_text}"
+    )
+
+
+async def programs_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /programs - show program IDs and CAPTCHA configuration."""
+    if await reject_group_command(update):
+        return
+
+    if update.effective_user.id != ADMIN_USER_ID:
+        await update.message.reply_text("You are not authorized to use this command.")
+        return
+
+    await update.message.reply_text(_format_programs_status())
+
+
+async def setprogram_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /setprogram - update a platform program ID at runtime."""
+    if await reject_group_command(update):
+        return
+
+    if update.effective_user.id != ADMIN_USER_ID:
+        await update.message.reply_text("You are not authorized to use this command.")
+        return
+
+    if not context.args or len(context.args) < 2:
+        await update.message.reply_text(
+            "Usage: /setprogram <platform> <program_id>\n\n"
+            "Platforms: one, k12, spotify, bolt, youtube, military\n"
+            "Example: /setprogram spotify 63fd266996552d469aea40e1"
+        )
+        return
+
+    platform = platforms.get_platform(context.args[0])
+    if not platform:
+        await update.message.reply_text(
+            f"Unknown platform '{context.args[0]}'. "
+            "Valid platforms: one, k12, spotify, bolt, youtube, military"
+        )
+        return
+
+    program_id = context.args[1].strip()
+    if not platforms.is_valid_program_id(program_id):
+        await update.message.reply_text(
+            "❌ Invalid program ID.\n"
+            "It must be a 24 character hexadecimal string "
+            "(for example 63fd266996552d469aea40e1)."
+        )
+        return
+
+    if not db.set_setting(platforms.program_setting_key(platform), program_id):
+        await update.message.reply_text("❌ Failed to store the program ID. Please try again.")
+        return
+
+    platforms.set_program_override(platform.key, program_id)
+
+    await update.message.reply_text(
+        f"✅ Program ID updated for {platform.name} ({platform.command})\n"
+        f"   {program_id}\n"
+        "The new ID is active immediately - no restart required."
+    )
+
+
+async def resetprogram_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /resetprogram - drop a runtime program ID override."""
+    if await reject_group_command(update):
+        return
+
+    if update.effective_user.id != ADMIN_USER_ID:
+        await update.message.reply_text("You are not authorized to use this command.")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            "Usage: /resetprogram <platform>\n\n"
+            "Platforms: one, k12, spotify, bolt, youtube, military"
+        )
+        return
+
+    platform = platforms.get_platform(context.args[0])
+    if not platform:
+        await update.message.reply_text(
+            f"Unknown platform '{context.args[0]}'. "
+            "Valid platforms: one, k12, spotify, bolt, youtube, military"
+        )
+        return
+
+    db.delete_setting(platforms.program_setting_key(platform))
+    platforms.clear_program_override(platform.key)
+
+    program_id, source = platforms.resolve_program_id(platform.key)
+    await update.message.reply_text(
+        f"✅ Runtime override removed for {platform.name} ({platform.command}).\n"
+        f"   Active program ID: {program_id or '(missing)'} [{source}]"
+    )
 
 
 async def addbalance_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
