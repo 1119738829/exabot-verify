@@ -4,6 +4,7 @@ import logging
 from datetime import datetime
 
 from telegram import Update
+from telegram.error import TelegramError
 from telegram.ext import ContextTypes
 
 from config import ADMIN_USER_ID
@@ -301,6 +302,13 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         if i + BATCH_SIZE < len(user_ids):
             await asyncio.sleep(BATCH_DELAY)
 
-    await status_msg.edit_text(
-        f"✅ Broadcast complete!\nSucceeded: {success}\nFailed: {failed}"
-    )
+    try:
+        await status_msg.edit_text(
+            f"✅ Broadcast complete!\nSucceeded: {success}\nFailed: {failed}"
+        )
+    except TelegramError as e:
+        # Never let a status-message edit failure mask the broadcast result
+        logger.warning("Failed to edit broadcast status message: %s", e)
+        await update.message.reply_text(
+            f"✅ Broadcast complete!\nSucceeded: {success}\nFailed: {failed}"
+        )

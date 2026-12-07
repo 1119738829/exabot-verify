@@ -40,6 +40,7 @@ _KNOWN_VERIFICATION_TYPES = (
     "spotify_student",
     "youtube_student",
     "bolt_teacher",
+    "chatgpt_military",
 )
 
 # Lazily create semaphores so they bind to the active event loop

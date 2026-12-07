@@ -55,6 +55,16 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - Enhanced security with sensitive data masking in logs
 - Project renamed from tgbot-verify to ExaBot-verify
 
+### 🐞 What's New in v2.0.1 (bug fixes & hardening)
+
+- Fixed a `NameError` that crashed every standard verification flow (/verify, /verify2, /verify3, /verify5) when recording the result
+- Fixed credit accounting: failed balance deductions and duplicate daily check-ins no longer report success (prevents free verifications)
+- Blocked self-referral credit farming via `/start <own_user_id>`
+- Verifier HTTP clients are now always closed after use (no leaked connections)
+- Safer profile updates and broadcast status reporting; DB helpers used instead of raw connections
+- `config` is now importable without `BOT_TOKEN` (tests, CLIs); the bot validates it at startup
+- Added a regression test suite (`tests/`)
+
 ---
 
 ## 🛠️ Tech Stack
@@ -108,6 +118,14 @@ MYSQL_DATABASE=exabot_verify
 python bot.py
 ```
 
+### 5. Run the Tests (optional)
+
+The test suite runs without a database or Telegram account:
+
+```bash
+python -m unittest discover -s tests -t . -v
+```
+
 ---
 
 ## 🐳 Docker Deployment
@@ -118,6 +136,12 @@ nano .env
 docker-compose up -d
 docker-compose logs -f
 ```
+
+`docker-compose up` starts both the bot and a MySQL 8 container (data is kept in
+the `mysql_data` volume). Make sure `.env` defines `BOT_TOKEN`, `ADMIN_USER_ID`
+and `MYSQL_PASSWORD`; optionally set `MYSQL_ROOT_PASSWORD` for the database
+container. To use an external MySQL server instead, remove the `db` service and
+set `MYSQL_HOST` in `.env` to your database host.
 
 Manual build:
 
@@ -303,14 +327,19 @@ Welcome to collaborate and communicate. Please contact via the above methods if 
 Secondary development based on this project is welcome. Please follow these rules:
 
 - Keep the original repository address and author information
-- Follow the MIT open-source license; secondary development projects must also be open source
+- Respect the license terms in [LICENSE](LICENSE) (ExaBot Restricted License — personal, non-commercial use; no redistribution or commercial use without prior written consent)
 - Personal use is free; commercial use please optimize independently and bear corresponding responsibility
 
 ---
 
-## 📜 Open Source License
+## 📜 License
 
-This project is licensed under the [MIT License](LICENSE).
+This project is licensed under the [ExaBot Restricted License](LICENSE).
+
+Permission is granted solely for personal, non-commercial use (copying,
+modification and running it in your own environment). Redistribution,
+commercial use or public sharing without prior written consent from the
+author is prohibited. See the [LICENSE](LICENSE) file for the full terms.
 
 ---
 

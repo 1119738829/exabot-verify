@@ -71,7 +71,12 @@ LOG_SENSITIVE_DATA = _get_env_bool("LOG_SENSITIVE_DATA", False)
 
 # Validation
 if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN environment variable is required")
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "BOT_TOKEN is not set. Set it in .env before starting the bot "
+        "(only required at startup, not for imports/CLI tools/tests)."
+    )
 
 if ADMIN_USER_ID == 123456789:
     import logging

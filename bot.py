@@ -63,6 +63,12 @@ async def error_handler(update: object, context) -> None:
 
 async def _async_main() -> None:
     """Async main entry point."""
+    if not BOT_TOKEN:
+        raise SystemExit(
+            "BOT_TOKEN is not configured. Set the BOT_TOKEN environment variable "
+            "(e.g. in .env) and restart the bot."
+        )
+
     db: Optional[Database] = None
     application: Optional[Application] = None
 
