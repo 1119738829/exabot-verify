@@ -143,3 +143,10 @@ DEFAULT_UTM_PARAMS = {
     'utm_campaign': 'students_pmax_bts-slap'
 }
 
+# CAPTCHA settings (for SheerID 2026 update)
+CAPTCHA_SERVICE = ''
+CAPTCHA_API_KEY = ''
+CAPTCHA_SOLVE_TIMEOUT = 120
+SHEERID_CAPTCHA_SITEKEY = ''
+SHEERID_CAPTCHA_PAGE_URL = 'https://services.sheerid.com/verify/'
+

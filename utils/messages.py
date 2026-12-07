@@ -68,6 +68,7 @@ def get_help_message(is_admin: bool = False) -> str:
         f"/verify3 <url> - Spotify Student verification (-{VERIFY_COST} credit(s))\n"
         f"/verify4 <url> - Bolt.new Teacher verification (-{VERIFY_COST} credit(s))\n"
         f"/verify5 <url> - YouTube Student Premium verification (-{VERIFY_COST} credit(s))\n"
+        f"/verify6 <url> - ChatGPT Military verification (-{VERIFY_COST} credit(s))\n"
         "/getV4Code <verification_id> - Fetch Bolt.new verification code\n"
         "/help - Show this help message\n"
         f"Troubleshooting guide: {HELP_NOTION_URL}\n"
@@ -102,12 +103,16 @@ def get_insufficient_balance_message(current_balance: int) -> str:
 def get_verify_usage_message(command: str, service_name: str) -> str:
     """Build usage instructions for a verification command."""
     return (
-        f"Usage: {command} <SheerID URL>\n\n"
+        f"Usage: {command} <SheerID URL> [captcha_token]\n\n"
         "Example:\n"
         f"{command} https://services.sheerid.com/verify/xxx/?verificationId=xxx\n\n"
         "How to get the URL:\n"
         f"1. Visit the {service_name} verification page\n"
         "2. Start the verification flow\n"
         "3. Copy the full URL from your browser address bar\n"
-        f"4. Submit it with {command}"
+        f"4. Submit it with {command}\n\n"
+        "CAPTCHA Token (required since SheerID 2026 update):\n"
+        "If you receive 'invalidCaptchaToken' error, solve the CAPTCHA in your browser,\n"
+        "extract the token from DevTools → Network tab, and pass it as the second argument:\n"
+        f"{command} <verification_url> <captcha_token>"
     )

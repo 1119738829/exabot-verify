@@ -1,4 +1,4 @@
-# SheerID Verification Configuration
+# SheerID Verification Configuration - YouTube Student Premium
 
 # SheerID API settings
 PROGRAM_ID = '67c8c14f5f17a83b745e3f82'
@@ -8,7 +8,7 @@ MY_SHEERID_URL = 'https://my.sheerid.com'
 # File size limit
 MAX_FILE_SIZE = 1 * 1024 * 1024  # 1MB
 
-# Schools configuration - Pennsylvania State University campuses
+# Schools configuration - University campuses
 SCHOOLS = {
     '2565': {
         'id': 2565,
@@ -20,7 +20,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.798214,
-        'longitude': -77.85991
+        'longitude': -77.85991,
     },
     '651379': {
         'id': 651379,
@@ -32,7 +32,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.832783,
-        'longitude': -77.84159
+        'longitude': -77.84159,
     },
     '8387': {
         'id': 8387,
@@ -44,7 +44,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.204082,
-        'longitude': -76.74168
+        'longitude': -76.74168,
     },
     '8382': {
         'id': 8382,
@@ -56,7 +56,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.54092,
-        'longitude': -78.40825
+        'longitude': -78.40825,
     },
     '8396': {
         'id': 8396,
@@ -68,7 +68,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.359947,
-        'longitude': -75.97615
+        'longitude': -75.97615,
     },
     '8379': {
         'id': 8379,
@@ -80,7 +80,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 39.92638,
-        'longitude': -75.44698
+        'longitude': -75.44698,
     },
     '2560': {
         'id': 2560,
@@ -92,7 +92,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.264244,
-        'longitude': -76.67408
+        'longitude': -76.67408,
     },
     '650600': {
         'id': 650600,
@@ -104,7 +104,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.559208,
-        'longitude': -75.402504
+        'longitude': -75.402504,
     },
     '8388': {
         'id': 8388,
@@ -116,7 +116,7 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 40.98396,
-        'longitude': -76.03106
+        'longitude': -76.03106,
     },
     '8394': {
         'id': 8394,
@@ -128,10 +128,23 @@ SCHOOLS = {
         'type': 'UNIVERSITY',
         'domain': 'PSU.EDU',
         'latitude': 41.440258,
-        'longitude': -75.62058
-    }
+        'longitude': -75.62058,
+    },
 }
 
 # Default school
 DEFAULT_SCHOOL_ID = '2565'
 
+# Default UTM tracking parameters
+DEFAULT_UTM_PARAMS = {
+    'utm_source': 'youtube',
+    'utm_medium': 'paid_media',
+    'utm_campaign': 'student_premium_bts'
+}
+
+# CAPTCHA settings (for SheerID 2026 update)
+CAPTCHA_SERVICE = ''
+CAPTCHA_API_KEY = ''
+CAPTCHA_SOLVE_TIMEOUT = 120
+SHEERID_CAPTCHA_SITEKEY = ''
+SHEERID_CAPTCHA_PAGE_URL = 'https://services.sheerid.com/verify/'

@@ -13,6 +13,7 @@ from Boltnew.sheerid_verifier import SheerIDVerifier as BoltnewVerifier
 from config import VERIFY_COST
 from database_mysql import Database
 from k12.sheerid_verifier import SheerIDVerifier as K12Verifier
+from military.sheerid_verifier import SheerIDVerifier as MilitaryVerifier
 from one.sheerid_verifier import SheerIDVerifier as OneVerifier
 from spotify.sheerid_verifier import SheerIDVerifier as SpotifyVerifier
 from utils.checks import reject_group_command
@@ -47,13 +48,8 @@ async def _handle_standard_verification(
     semaphore_key: str,
     service_name: str,
     parse_func: Callable[[str], Optional[str]],
-    start_message: str,
-    success_header: str,
-    pending_text: str,
-    redirect_prefix: str,
-    error_log_prefix: str,
-) -> None:
-    """Shared verification flow preserving all original messages and behavior."""
+):
+    """Shared verification flow for /verify, /verify2, /verify3, /verify5."""
     user_id = update.effective_user.id
 
     if db.is_user_blocked(user_id):
@@ -71,6 +67,7 @@ async def _handle_standard_verification(
         return
 
     url = context.args[0]
+    captcha_token = context.args[1] if len(context.args) > 1 else None
     user = db.get_user(user_id)
     if user["balance"] < VERIFY_COST:
         await update.message.reply_text(
@@ -88,40 +85,81 @@ async def _handle_standard_verification(
         return
 
     processing_msg = await update.message.reply_text(
-        start_message.format(verification_id=verification_id, cost=VERIFY_COST)
+        f"Starting {service_name} verification...\n"
+        f"Verification ID: {verification_id}\n"
+        f"Deducted {VERIFY_COST} credit(s)\n\n"
+        "Please wait, this may take 1-2 minutes..."
     )
+
+    # Proactive CAPTCHA info message
+    if not captcha_token:
+        await update.message.reply_text(
+            "🔐 **CAPTCHA Notice:**\n"
+            "SheerID now requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
+            "💡 **Option 1 - Manual token:**\n"
+            f"Solve the CAPTCHA in your browser, extract the token from DevTools → Network tab,\n"
+            f"then retry with:\n"
+            f"`{command_name} <verification_url> <captcha_token>`\n\n"
+            "🤖 **Option 2 - Automatic solving:**\n"
+            "If the bot admin has configured CAPTCHA auto-solving (2captcha/etc.),\n"
+            "the bot will attempt to solve it automatically.\n\n"
+            "Credits will be refunded if verification fails.",
+            parse_mode="Markdown",
+        )
 
     semaphore = get_verification_semaphore(semaphore_key)
 
     try:
         async with semaphore:
             verifier = verifier_class(verification_id)
-            result = await asyncio.to_thread(verifier.verify)
+            result = await asyncio.to_thread(
+                verifier.verify, captcha_token=captcha_token
+            )
 
         db.add_verification(
             user_id,
-            semaphore_key,
+            verification_type,
             url,
             "success" if result["success"] else "failed",
             str(result),
         )
 
         if result["success"]:
-            result_msg = success_header
+            result_msg = f"✅ {service_name} verification submitted successfully!\n\n"
             if result.get("pending"):
-                result_msg += pending_text
+                result_msg += "✨ Document submitted, awaiting SheerID review\n"
+                result_msg += "⏱️ Estimated review time: a few minutes\n\n"
             if result.get("redirect_url"):
-                result_msg += f"{redirect_prefix}{result['redirect_url']}"
+                result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
             await _safe_edit_text(processing_msg, result_msg)
         else:
             db.add_balance(user_id, VERIFY_COST)
-            await _safe_edit_text(
-                processing_msg,
-                f"❌ Verification failed: {result.get('message', 'Unknown error')}\n\n"
-                f"Refunded {VERIFY_COST} credit(s)",
-            )
+            error_msg = result.get("message", "Unknown error")
+            # Provide specific guidance for CAPTCHA token errors (SheerID 2026 update)
+            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Verification failed: CAPTCHA token required\n\n"
+                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
+                    f"📋 How to get the token:\n"
+                    f"1. Open the verification page in your browser\n"
+                    f"2. Open DevTools (F12) → Network tab\n"
+                    f"3. Solve the CAPTCHA challenge manually\n"
+                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
+                    f"5. Copy the token value\n\n"
+                    f"💡 Then retry with:\n"
+                    f"`{command_name} <verification_url> <captcha_token>`\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                    parse_mode="Markdown",
+                )
+            else:
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Verification failed: {error_msg}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                )
     except Exception as e:
-        logger.error("%s: %s", error_log_prefix, e)
+        logger.error("%s verification error: %s", service_name, e)
         db.add_balance(user_id, VERIFY_COST)
         await _safe_edit_text(
             processing_msg,
@@ -133,76 +171,24 @@ async def _handle_standard_verification(
 async def verify_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /verify command - Gemini One Pro."""
     await _handle_standard_verification(
-        update=update,
-        context=context,
-        db=db,
-        verifier_class=OneVerifier,
-        command_name="/verify",
-        semaphore_key="gemini_one_pro",
-        service_name="Gemini One Pro",
-        parse_func=OneVerifier.parse_verification_id,
-        start_message=(
-            "Starting Gemini One Pro verification...\n"
-            "Verification ID: {verification_id}\n"
-            "Deducted {cost} credit(s)\n\n"
-            "Please wait, this may take 1-2 minutes..."
-        ),
-        success_header="✅ Verification submitted successfully!\n\n",
-        pending_text="Document submitted, awaiting review.\n",
-        redirect_prefix="Redirect URL:\n",
-        error_log_prefix="Verification error",
+        update, context, db, OneVerifier, "/verify", "gemini_one_pro", "Gemini One Pro",
+        OneVerifier.parse_verification_id,
     )
 
 
 async def verify2_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /verify2 command - ChatGPT Teacher K12."""
     await _handle_standard_verification(
-        update=update,
-        context=context,
-        db=db,
-        verifier_class=K12Verifier,
-        command_name="/verify2",
-        semaphore_key="chatgpt_teacher_k12",
-        service_name="ChatGPT Teacher K12",
-        parse_func=K12Verifier.parse_verification_id,
-        start_message=(
-            "Starting ChatGPT Teacher K12 verification...\n"
-            "Verification ID: {verification_id}\n"
-            "Deducted {cost} credit(s)\n\n"
-            "Please wait, this may take 1-2 minutes..."
-        ),
-        success_header="✅ Verification submitted successfully!\n\n",
-        pending_text="Document submitted, awaiting review.\n",
-        redirect_prefix="Redirect URL:\n",
-        error_log_prefix="Verification error",
+        update, context, db, K12Verifier, "/verify2", "chatgpt_teacher_k12", "ChatGPT Teacher K12",
+        K12Verifier.parse_verification_id,
     )
 
 
 async def verify3_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /verify3 command - Spotify Student."""
     await _handle_standard_verification(
-        update=update,
-        context=context,
-        db=db,
-        verifier_class=SpotifyVerifier,
-        command_name="/verify3",
-        semaphore_key="spotify_student",
-        service_name="Spotify Student",
-        parse_func=SpotifyVerifier.parse_verification_id,
-        start_message=(
-            "🎵 Starting Spotify Student verification...\n"
-            "Deducted {cost} credit(s)\n\n"
-            "📝 Generating student profile...\n"
-            "🎨 Generating student ID PNG...\n"
-            "📤 Submitting document..."
-        ),
-        success_header="✅ Spotify Student verification submitted!\n\n",
-        pending_text=(
-            "✨ Document submitted, awaiting SheerID review\n"
-            "⏱️ Estimated review time: a few minutes\n\n"
-        ),
-        redirect_prefix="🔗 Redirect URL:\n",
-        error_log_prefix="Spotify verification error",
+        update, context, db, SpotifyVerifier, "/verify3", "spotify_student", "Spotify Student",
+        SpotifyVerifier.parse_verification_id,
     )
 
 
@@ -225,6 +211,7 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         return
 
     url = context.args[0]
+    captcha_token = context.args[1] if len(context.args) > 1 else None
     user = db.get_user(user_id)
     if user["balance"] < VERIFY_COST:
         await update.message.reply_text(
@@ -254,15 +241,35 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     try:
         async with semaphore:
             verifier = BoltnewVerifier(url, verification_id=verification_id)
-            result = await asyncio.to_thread(verifier.verify)
+            result = await asyncio.to_thread(
+                verifier.verify, captcha_token=captcha_token
+            )
 
         if not result.get("success"):
             db.add_balance(user_id, VERIFY_COST)
-            await _safe_edit_text(
-                processing_msg,
-                f"❌ Document submission failed: {result.get('message', 'Unknown error')}\n\n"
-                f"Refunded {VERIFY_COST} credit(s)",
-            )
+            error_msg = result.get("message", "Unknown error")
+            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Verification failed: CAPTCHA token required\n\n"
+                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
+                    f"📋 How to get the token:\n"
+                    f"1. Open the verification page in your browser\n"
+                    f"2. Open DevTools (F12) → Network tab\n"
+                    f"3. Solve the CAPTCHA challenge manually\n"
+                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
+                    f"5. Copy the token value\n\n"
+                    f"💡 Then retry with:\n"
+                    f"`/verify4 <verification_url> <captcha_token>`\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                    parse_mode="Markdown",
+                )
+            else:
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Document submission failed: {error_msg}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                )
             return
 
         vid = result.get("verification_id", "")
@@ -382,29 +389,112 @@ async def _auto_get_reward_code(
 async def verify5_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /verify5 command - YouTube Student Premium."""
     await _handle_standard_verification(
-        update=update,
-        context=context,
-        db=db,
-        verifier_class=YouTubeVerifier,
-        command_name="/verify5",
-        semaphore_key="youtube_student",
-        service_name="YouTube Student Premium",
-        parse_func=YouTubeVerifier.parse_verification_id,
-        start_message=(
-            "📺 Starting YouTube Student Premium verification...\n"
-            "Deducted {cost} credit(s)\n\n"
-            "📝 Generating student profile...\n"
-            "🎨 Generating student ID PNG...\n"
-            "📤 Submitting document..."
-        ),
-        success_header="✅ YouTube Student Premium verification submitted!\n\n",
-        pending_text=(
-            "✨ Document submitted, awaiting SheerID review\n"
-            "⏱️ Estimated review time: a few minutes\n\n"
-        ),
-        redirect_prefix="🔗 Redirect URL:\n",
-        error_log_prefix="YouTube verification error",
+        update, context, db, YouTubeVerifier, "/verify5", "youtube_student", "YouTube Student Premium",
+        YouTubeVerifier.parse_verification_id,
     )
+
+
+async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /verify6 command - ChatGPT Military (Veteran/Active Duty)."""
+    user_id = update.effective_user.id
+
+    if db.is_user_blocked(user_id):
+        await update.message.reply_text("You are blocked and cannot use this feature.")
+        return
+
+    if not db.user_exists(user_id):
+        await update.message.reply_text("Please register first using /start.")
+        return
+
+    if not context.args:
+        await update.message.reply_text(
+            get_verify_usage_message("/verify6", "ChatGPT Military")
+        )
+        return
+
+    url = context.args[0]
+    captcha_token = context.args[1] if len(context.args) > 1 else None
+    user = db.get_user(user_id)
+    if user["balance"] < VERIFY_COST:
+        await update.message.reply_text(
+            get_insufficient_balance_message(user["balance"])
+        )
+        return
+
+    verification_id = MilitaryVerifier.parse_verification_id(url)
+    if not verification_id:
+        await update.message.reply_text("Invalid SheerID URL. Please check and try again.")
+        return
+
+    if not db.deduct_balance(user_id, VERIFY_COST):
+        await update.message.reply_text("Failed to deduct credits. Please try again later.")
+        return
+
+    processing_msg = await update.message.reply_text(
+        f"🎖️ Starting ChatGPT Military verification...\n"
+        f"Verification ID: {verification_id}\n"
+        f"Deducted {VERIFY_COST} credit(s)\n\n"
+        "Please wait, this may take 1-2 minutes..."
+    )
+
+    semaphore = get_verification_semaphore("chatgpt_military")
+
+    try:
+        async with semaphore:
+            verifier = MilitaryVerifier(verification_id)
+            result = await asyncio.to_thread(
+                verifier.verify, captcha_token=captcha_token
+            )
+
+        db.add_verification(
+            user_id,
+            "chatgpt_military",
+            url,
+            "success" if result["success"] else "failed",
+            str(result),
+        )
+
+        if result["success"]:
+            result_msg = "✅ ChatGPT Military verification submitted successfully!\n\n"
+            if result.get("pending"):
+                result_msg += "✨ Document submitted, awaiting SheerID review\n"
+                result_msg += "⏱️ Estimated review time: a few minutes\n\n"
+            if result.get("redirect_url"):
+                result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
+            await _safe_edit_text(processing_msg, result_msg)
+        else:
+            db.add_balance(user_id, VERIFY_COST)
+            error_msg = result.get("message", "Unknown error")
+            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Verification failed: CAPTCHA token required\n\n"
+                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
+                    f"📋 How to get the token:\n"
+                    f"1. Open the verification page in your browser\n"
+                    f"2. Open DevTools (F12) → Network tab\n"
+                    f"3. Solve the CAPTCHA challenge manually\n"
+                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
+                    f"5. Copy the token value\n\n"
+                    f"💡 Then retry with:\n"
+                    f"`/verify6 <verification_url> <captcha_token>`\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                    parse_mode="Markdown",
+                )
+            else:
+                await _safe_edit_text(
+                    processing_msg,
+                    f"❌ Verification failed: {error_msg}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s)",
+                )
+    except Exception as e:
+        logger.error("Military verification error: %s", e)
+        db.add_balance(user_id, VERIFY_COST)
+        await _safe_edit_text(
+            processing_msg,
+            f"❌ An error occurred during processing: {str(e)}\n\n"
+            f"Refunded {VERIFY_COST} credit(s)",
+        )
 
 
 async def getV4Code_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):

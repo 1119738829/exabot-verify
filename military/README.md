@@ -1,26 +1,26 @@
-# ChatGPT 军人 SheerID 认证思路
+# ChatGPT Military SheerID Verification Module (مفعل)
 
-## 📋 概述
+## 📋 Overview
 
-ChatGPT 军人认证流程与普通学生/教师认证不同，需要先执行一个额外的接口来收集军人状态信息，然后再提交个人信息表单。
+وحدة التحقق العسكري لـ ChatGPT مع SheerID. تدفق التحقق العسكري يختلف عن الطالب/المعلم، يتطلب استدعاء واجهة إضافية لجمع حالة military قبل تقديم المعلومات الشخصية.
 
-## 🔄 认证流程
+## 🔄 Verification Flow
 
-### 第一步：收集军人状态 (collectMilitaryStatus)
+### الخطوة الأولى: جمع حالة العسكري (collectMilitaryStatus)
 
-在提交个人信息表单之前，必须先调用此接口来设置军人状态。
+قبل تقديم نموذج المعلومات الشخصية، يجب استدعاء هذه الواجهة لتعيين حالة العسكري.
 
-**请求信息**：
-- **URL**: `https://services.sheerid.com/rest/v2/verification/{verificationId}/step/collectMilitaryStatus`
-- **方法**: `POST`
-- **参数**:
+**معلومات الطلب**:
+- **الرابط**: `https://services.sheerid.com/rest/v2/verification/{verificationId}/step/collectMilitaryStatus`
+- **الطريقة**: `POST`
+- **المعاملات**:
 ```json
 {
-    "status": "VETERAN" // 总共3个
+    "status": "VETERAN"
 }
 ```
 
-**响应示例**：
+**مثال على الاستجابة**:
 ```json
 {
     "verificationId": "{verification_id}",
@@ -37,21 +37,21 @@ ChatGPT 军人认证流程与普通学生/教师认证不同，需要先执行�
 }
 ```
 
-**关键字段**：
-- `submissionUrl`: 下一步需要使用的提交URL
-- `currentStep`: 当前步骤，应该变为 `collectInactiveMilitaryPersonalInfo`
+**الحقول الأساسية**:
+- `submissionUrl`: الرابط المستخدم في الخطوة التالية
+- `currentStep`: الخطوة الحالية، يجب أن تصبح `collectInactiveMilitaryPersonalInfo`
 
 ---
 
-### 第二步：收集非现役军人个人信息 (collectInactiveMilitaryPersonalInfo)
+### الخطوة الثانية: جمع المعلومات الشخصية للعسكري غير النشط (collectInactiveMilitaryPersonalInfo)
 
-使用第一步返回的 `submissionUrl` 提交个人信息。
+استخدم `submissionUrl` من استجابة الخطوة الأولى لتقديم المعلومات الشخصية.
 
-**请求信息**：
-- **URL**: 从第一步响应的 `submissionUrl` 获取
-  - 例如: `https://services.sheerid.com/rest/v2/verification/{verificationId}/step/collectInactiveMilitaryPersonalInfo`
-- **方法**: `POST`
-- **参数**:
+**معلومات الطلب**:
+- **الرابط**: من `submissionUrl` في استجابة الخطوة الأولى
+  - مثال: `https://services.sheerid.com/rest/v2/verification/{verificationId}/step/collectInactiveMilitaryPersonalInfo`
+- **الطريقة**: `POST`
+- **المعاملات**:
 ```json
 {
     "firstName": "name",
@@ -71,114 +71,55 @@ ChatGPT 军人认证流程与普通学生/教师认证不同，需要先执行�
         "refererUrl": "",
         "verificationId": "",
         "flags": "{\"doc-upload-considerations\":\"default\",\"doc-upload-may24\":\"default\",\"doc-upload-redesign-use-legacy-message-keys\":false,\"docUpload-assertion-checklist\":\"default\",\"include-cvec-field-france-student\":\"not-labeled-optional\",\"org-search-overlay\":\"default\",\"org-selected-display\":\"default\"}",
-        "submissionOptIn": "By submitting the personal information above, I acknowledge that my personal information is being collected under the <a target=\"_blank\" rel=\"noopener noreferrer\" class=\"sid-privacy-policy sid-link\" href=\"https://openai.com/policies/privacy-policy/\">privacy policy</a> of the business from which I am seeking a discount, and I understand that my personal information will be shared with SheerID as a processor/third-party service provider in order for SheerID to confirm my eligibility for a special offer. Contact OpenAI Support for further assistance at support@openai.com"
+        "submissionOptIn": "By submitting the personal information above, I acknowledge that my personal information will be collected under the privacy policy of the business from which I am seeking a discount..."
     }
 }
 ```
 
-**关键字段说明**：
-- `firstName`: 名字
-- `lastName`: 姓氏
-- `birthDate`: 出生日期，格式 `YYYY-MM-DD`
-- `email`: 邮箱地址
-- `phoneNumber`: 电话号码（可为空）
-- `organization`: 军队组织信息（见下方组织列表）
-- `dischargeDate`: 退役日期，格式 `YYYY-MM-DD`
-- `locale`: 语言区域，默认 `en-US`
-- `country`: 国家代码，默认 `US`
-- `metadata`: 元数据信息（包含隐私政策同意文本等）
+**说明 الحقول الأساسية**:
+- `firstName`: الاسم الأول
+- `lastName`: اللقب
+- `birthDate`: تاريخ الميلاد، تنسيق `YYYY-MM-DD`
+- `email`: عنوان البريد الإلكتروني
+- `phoneNumber`: رقم الهاتف (يمكن أن يكون فارغًا)
+- `organization`: معلومات المنظمة العسكرية
+- `dischargeDate`: تاريخ التسريح، تنسيق `YYYY-MM-DD`
+- `locale`: اللغة والمنطقة، افتراضيًا `en-US`
+- `country`: رمز الدولة، افتراضيًا `US`
+- `metadata`: معلومات الوصف (تحتوي على نص سياسة الخصوصية وغيرها)
 
 ---
 
-## 🎖️ 军队组织列表 (Organization)
+## 🎖️ قائمة المنظمات العسكرية
 
-以下是可用的军队组织选项：
+الخيارات المتاحة للمنظمات العسكرية:
 
-```json
-[
-    {
-        "id": 4070,
-        "idExtended": "4070",
-        "name": "Army",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    },
-    {
-        "id": 4073,
-        "idExtended": "4073",
-        "name": "Air Force",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    },
-    {
-        "id": 4072,
-        "idExtended": "4072",
-        "name": "Navy",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    },
-    {
-        "id": 4071,
-        "idExtended": "4071",
-        "name": "Marine Corps",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    },
-    {
-        "id": 4074,
-        "idExtended": "4074",
-        "name": "Coast Guard",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    },
-    {
-        "id": 4544268,
-        "idExtended": "4544268",
-        "name": "Space Force",
-        "country": "US",
-        "type": "MILITARY",
-        "latitude": 39.7837304,
-        "longitude": -100.445882
-    }
-]
-```
-
-**组织ID映射**：
-- `4070` - Army (陆军)
-- `4073` - Air Force (空军)
-- `4072` - Navy (海军)
-- `4071` - Marine Corps (海军陆战队)
-- `4074` - Coast Guard (海岸警卫队)
-- `4544268` - Space Force (太空军)
+| المعرف | الاسم | النوع |
+|--------|-------|-------|
+| 4070 | Army | MILITARY |
+| 4073 | Air Force | MILITARY |
+| 4072 | Navy | MILITARY |
+| 4071 | Marine Corps | MILITARY |
+| 4074 | Coast Guard | MILITARY |
+| 4544268 | Space Force | MILITARY |
 
 ---
 
-## 🔑 实现要点
+## 🔑 نقاط التنفيذ
 
-1. **必须按顺序执行**：必须先调用 `collectMilitaryStatus`，获取 `submissionUrl` 后，再调用 `collectInactiveMilitaryPersonalInfo`
-2. **组织信息**：`organization` 字段需要包含 `id` 和 `name`，可以从上述列表中随机选择或让用户选择
-3. **日期格式**：`birthDate` 和 `dischargeDate` 必须使用 `YYYY-MM-DD` 格式
-4. **元数据**：`metadata` 字段中的 `submissionOptIn` 包含隐私政策同意文本，需要从原始请求中提取或构造
+1. **يجب التنفيذ بالتسلسل**: يجب استدعاء `collectMilitaryStatus` أولاً، ثم الحصول على `submissionUrl` قبل استدعاء `collectInactiveMilitaryPersonalInfo`
+2. **معلومات المنظمة**: حقل `organization` يحتاج إلى `id` و `name` من القائمة أعلاه
+3. **تنسيق التاريخ**: `birthDate` و `dischargeDate` يجب أن يكونا بتنسيق `YYYY-MM-DD`
+4. **البيانات الوصفية**: حقل `submissionOptIn` في `metadata` يحتوي على نص سياسة الخصوصية، يحتاج إلى استخلاصه أو构造ه من الطلب الأصلي
 
 ---
 
-## 📝 待实现功能
+## 📝 حالة التنفيذ
 
-- [ ] 实现 `collectMilitaryStatus` 接口调用
-- [ ] 实现 `collectInactiveMilitaryPersonalInfo` 接口调用
-- [ ] 添加军队组织选择逻辑
-- [ ] 生成符合要求的个人信息（姓名、出生日期、邮箱等）
-- [ ] 生成退役日期（需要合理的时间范围）
-- [ ] 处理元数据信息（从原始请求中提取或构造）
-- [ ] 集成到主机器人命令系统（如 `/verify6`）
-
+- [x] تنفيذ واجهة `collectMilitaryStatus`
+- [x] تنفيذ واجهة `collectInactiveMilitaryPersonalInfo`
+- [x] إضافة منطق اختيار المنظمة العسكرية
+- [x] توليد المعلومات الشخصية المطلوبة (الاسم، تاريخ الميلاد، البريد الإلكتروني)
+- [x] توليد تاريخ التسريح بنطاق زمني معقول
+- [x] معالجة البيانات الوصفية
+- [x] التكامل مع نظام أوامر البوت الرئيسي (`/verify6`)

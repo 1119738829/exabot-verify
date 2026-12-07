@@ -1,7 +1,7 @@
 services:
-  tgbot:
+  exabot:
     build: .
-    container_name: sheerid-tgbot
+    container_name: exabot-tgbot
     restart: unless-stopped
 
     # 环境变量
@@ -16,9 +16,9 @@ services:
       # MySQL配置
       - MYSQL_HOST=${MYSQL_HOST:-localhost}
       - MYSQL_PORT=${MYSQL_PORT:-3306}
-      - MYSQL_USER=${MYSQL_USER:-tgbot_user}
+      - MYSQL_USER=${MYSQL_USER:-exabot_user}
       - MYSQL_PASSWORD=${MYSQL_PASSWORD}
-      - MYSQL_DATABASE=${MYSQL_DATABASE:-tgbot_verify}
+      - MYSQL_DATABASE=${MYSQL_DATABASE:-exabot_verify}
 
     # 日志持久化
     volumes:

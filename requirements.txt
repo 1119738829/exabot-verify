@@ -1,10 +1,35 @@
-python-telegram-bot>=20.0
-httpx>=0.27.0
-requests>=2.31.0
-Pillow>=10.0.0
-reportlab>=4.0.0
-xhtml2pdf>=0.2.15
-playwright==1.48.0
-pymysql>=1.1.0
-psutil>=5.9.0
-python-dotenv>=1.0.0
+# ExaBot-verify - Updated Dependencies (2026)
+# All versions pinned to latest stable releases
+
+# Telegram Bot Framework (latest stable 21.x)
+python-telegram-bot==21.4
+
+# HTTP Client (latest stable 0.28.x)
+httpx==0.28.1
+
+# HTTP requests library (latest stable 2.32.x)
+requests==2.32.3
+
+# Image Processing (latest stable 11.x)
+Pillow==11.1.0
+
+# PDF Generation (latest stable 4.2.x)
+reportlab==4.2.5
+
+# HTML to PDF conversion (latest stable 0.2.x)
+xhtml2pdf==0.2.16
+
+# Browser Automation (latest stable 1.52.x)
+playwright==1.52.0
+
+# MySQL Client (latest stable 1.1.x)
+pymysql==1.1.0
+
+# System monitoring (latest stable 6.x)
+psutil==6.1.0
+
+# Environment variables (latest stable 1.0.x)
+python-dotenv==1.0.1
+
+# Type checking support
+typing-extensions==4.12.2

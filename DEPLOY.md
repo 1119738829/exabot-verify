@@ -46,8 +46,8 @@
 
 ```bash
 # 1. 克隆仓库
-git clone https://github.com/PastKing/tgbot-verify.git
-cd tgbot-verify
+git clone https://github.com/ExaBot/ExaBot-verify.git
+cd ExaBot-verify
 
 # 2. 配置环境变量
 cp env.example .env
@@ -85,9 +85,9 @@ ADMIN_USER_ID=123456789
 # MySQL 数据库配置
 MYSQL_HOST=your_mysql_host
 MYSQL_PORT=3306
-MYSQL_USER=tgbot_user
+MYSQL_USER=exabot_user
 MYSQL_PASSWORD=your_secure_password
-MYSQL_DATABASE=tgbot_verify
+MYSQL_DATABASE=exabot_verify
 ```
 
 #### 2. 启动服务
@@ -133,24 +133,24 @@ docker-compose up -d --build
 
 ```bash
 # 1. 构建镜像
-docker build -t tgbot-verify:latest .
+docker build -t exabot-verify:latest .
 
 # 2. 运行容器
 docker run -d \
-  --name tgbot-verify \
+  --name exabot-verify \
   --restart unless-stopped \
   --env-file .env \
   -v $(pwd)/logs:/app/logs \
-  tgbot-verify:latest
+  exabot-verify:latest
 
 # 3. 查看日志
-docker logs -f tgbot-verify
+docker logs -f exabot-verify
 
 # 4. 停止容器
-docker stop tgbot-verify
+docker stop exabot-verify
 
 # 5. 删除容器
-docker rm tgbot-verify
+docker rm exabot-verify
 ```
 
 ---
@@ -192,9 +192,9 @@ playwright install chromium
 mysql -u root -p
 
 # 创建数据库和用户
-CREATE DATABASE tgbot_verify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'tgbot_user'@'localhost' IDENTIFIED BY 'your_secure_password';
-GRANT ALL PRIVILEGES ON tgbot_verify.* TO 'tgbot_user'@'localhost';
+CREATE DATABASE exabot_verify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'exabot_user'@'localhost' IDENTIFIED BY 'your_secure_password';
+GRANT ALL PRIVILEGES ON exabot_verify.* TO 'exabot_user'@'localhost';
 FLUSH PRIVILEGES;
 EXIT;
 ```
@@ -295,13 +295,13 @@ MYSQL_HOST=localhost         # 本地部署
 MYSQL_PORT=3306
 
 # 数据库用户名（必填）
-MYSQL_USER=tgbot_user
+MYSQL_USER=exabot_user
 
 # 数据库密码（必填）
 MYSQL_PASSWORD=your_secure_password
 
 # 数据库名称（必填）
-MYSQL_DATABASE=tgbot_verify
+MYSQL_DATABASE=exabot_verify
 ```
 
 ### 积分系统配置
@@ -422,13 +422,13 @@ tail -f logs/bot.log
 
 ```bash
 # 完整备份
-mysqldump -u tgbot_user -p tgbot_verify > backup_$(date +%Y%m%d).sql
+mysqldump -u exabot_user -p exabot_verify > backup_$(date +%Y%m%d).sql
 
 # 只备份数据
-mysqldump -u tgbot_user -p --no-create-info tgbot_verify > data_backup.sql
+mysqldump -u exabot_user -p --no-create-info exabot_verify > data_backup.sql
 
 # 恢复备份
-mysql -u tgbot_user -p tgbot_verify < backup.sql
+mysql -u exabot_user -p exabot_verify < backup.sql
 ```
 
 ### 更新代码
@@ -451,7 +451,7 @@ python bot.py
 
 #### 使用 systemd（Linux 推荐）
 
-创建服务文件 `/etc/systemd/system/tgbot-verify.service`：
+创建服务文件 `/etc/systemd/system/exabot-verify.service`：
 
 ```ini
 [Unit]
@@ -461,8 +461,8 @@ After=network.target mysql.service
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/path/to/tgbot-verify
-ExecStart=/path/to/tgbot-verify/venv/bin/python bot.py
+WorkingDirectory=/path/to/ExaBot-verify
+ExecStart=/path/to/ExaBot-verify/venv/bin/python bot.py
 Restart=always
 RestartSec=10
 
@@ -474,9 +474,9 @@ WantedBy=multi-user.target
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable tgbot-verify
-sudo systemctl start tgbot-verify
-sudo systemctl status tgbot-verify
+sudo systemctl enable exabot-verify
+sudo systemctl start exabot-verify
+sudo systemctl status exabot-verify
 ```
 
 #### 使用 supervisor
@@ -487,16 +487,16 @@ sudo systemctl status tgbot-verify
 sudo apt install supervisor
 ```
 
-创建配置文件 `/etc/supervisor/conf.d/tgbot-verify.conf`：
+创建配置文件 `/etc/supervisor/conf.d/exabot-verify.conf`：
 
 ```ini
-[program:tgbot-verify]
-directory=/path/to/tgbot-verify
-command=/path/to/tgbot-verify/venv/bin/python bot.py
+[program:exabot-verify]
+directory=/path/to/ExaBot-verify
+command=/path/to/ExaBot-verify/venv/bin/python bot.py
 autostart=true
 autorestart=true
-stderr_logfile=/var/log/tgbot-verify.err.log
-stdout_logfile=/var/log/tgbot-verify.out.log
+stderr_logfile=/var/log/exabot-verify.err.log
+stdout_logfile=/var/log/exabot-verify.out.log
 user=ubuntu
 ```
 
@@ -505,7 +505,7 @@ user=ubuntu
 ```bash
 sudo supervisorctl reread
 sudo supervisorctl update
-sudo supervisorctl start tgbot-verify
+sudo supervisorctl start exabot-verify
 ```
 
 ---
@@ -520,10 +520,10 @@ sudo supervisorctl start tgbot-verify
 2. **限制数据库访问**
    ```sql
    # 只允许本地连接
-   CREATE USER 'tgbot_user'@'localhost' IDENTIFIED BY 'password';
+   CREATE USER 'exabot_user'@'localhost' IDENTIFIED BY 'password';
    
    # 允许特定 IP
-   CREATE USER 'tgbot_user'@'192.168.1.100' IDENTIFIED BY 'password';
+   CREATE USER 'exabot_user'@'192.168.1.100' IDENTIFIED BY 'password';
    ```
 
 3. **配置防火墙**
@@ -549,7 +549,7 @@ sudo supervisorctl start tgbot-verify
 ## 📞 技术支持
 
 - 📺 Telegram 频道：https://t.me/pk_oa
-- 🐛 问题反馈：[GitHub Issues](https://github.com/PastKing/tgbot-verify/issues)
+- 🐛 问题反馈：[GitHub Issues](https://github.com/ExaBot/ExaBot-verify/issues)
 
 ---
 

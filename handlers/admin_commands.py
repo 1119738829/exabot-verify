@@ -279,14 +279,27 @@ async def broadcast_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
         f"📢 Starting broadcast to {len(user_ids)} user(s)..."
     )
 
-    for uid in user_ids:
-        try:
-            await context.bot.send_message(chat_id=uid, text=text)
-            success += 1
-            await asyncio.sleep(0.05)  # Rate-limit to avoid Telegram throttling
-        except Exception as e:
-            logger.warning("Broadcast to %s failed: %s", uid, e)
-            failed += 1
+    # Send in batches of 20 with a short delay between batches to respect Telegram limits
+    BATCH_SIZE = 20
+    BATCH_DELAY = 1.0
+
+    for i in range(0, len(user_ids), BATCH_SIZE):
+        batch = user_ids[i : i + BATCH_SIZE]
+
+        async def _send(uid: int) -> bool:
+            try:
+                await context.bot.send_message(chat_id=uid, text=text)
+                return True
+            except Exception as e:
+                logger.warning("Broadcast to %s failed: %s", uid, e)
+                return False
+
+        results = await asyncio.gather(*[_send(uid) for uid in batch])
+        success += sum(1 for r in results if r)
+        failed += sum(1 for r in results if not r)
+
+        if i + BATCH_SIZE < len(user_ids):
+            await asyncio.sleep(BATCH_DELAY)
 
     await status_msg.edit_text(
         f"✅ Broadcast complete!\nSucceeded: {success}\nFailed: {failed}"

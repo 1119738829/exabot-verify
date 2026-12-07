@@ -28,6 +28,20 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
     full_name = user.full_name or ""
 
     if db.user_exists(user_id):
+        # Update profile info if changed
+        try:
+            conn = db._get_conn()
+            cursor = conn.cursor()
+            cursor.execute(
+                "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
+                (username, full_name, user_id),
+            )
+            conn.commit()
+            cursor.close()
+            db._release_conn(conn)
+        except Exception as e:
+            logger.warning("Failed to update user profile: %s", e)
+
         await update.message.reply_text(
             f"Welcome back, {full_name}!\n"
             "Your account is already registered.\n"

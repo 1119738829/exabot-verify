@@ -46,8 +46,8 @@ This document provides detailed instructions on how to deploy the SheerID Auto-V
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/PastKing/tgbot-verify.git
-cd tgbot-verify
+git clone https://github.com/ExaBot/ExaBot-verify.git
+cd ExaBot-verify
 
 # 2. Configure environment variables
 cp env.example .env
@@ -85,9 +85,9 @@ ADMIN_USER_ID=123456789
 # MySQL Database Configuration
 MYSQL_HOST=your_mysql_host
 MYSQL_PORT=3306
-MYSQL_USER=tgbot_user
+MYSQL_USER=exabot_user
 MYSQL_PASSWORD=your_secure_password
-MYSQL_DATABASE=tgbot_verify
+MYSQL_DATABASE=exabot_verify
 ```
 
 #### 2. Start the Service
@@ -133,24 +133,24 @@ docker-compose up -d --build
 
 ```bash
 # 1. Build the image
-docker build -t tgbot-verify:latest .
+docker build -t exabot-verify:latest .
 
 # 2. Run the container
 docker run -d \
-  --name tgbot-verify \
+  --name exabot-verify \
   --restart unless-stopped \
   --env-file .env \
   -v $(pwd)/logs:/app/logs \
-  tgbot-verify:latest
+  exabot-verify:latest
 
 # 3. View logs
-docker logs -f tgbot-verify
+docker logs -f exabot-verify
 
 # 4. Stop the container
-docker stop tgbot-verify
+docker stop exabot-verify
 
 # 5. Remove the container
-docker rm tgbot-verify
+docker rm exabot-verify
 ```
 
 ---
@@ -192,9 +192,9 @@ playwright install chromium
 mysql -u root -p
 
 # Create the database and user
-CREATE DATABASE tgbot_verify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-CREATE USER 'tgbot_user'@'localhost' IDENTIFIED BY 'your_secure_password';
-GRANT ALL PRIVILEGES ON tgbot_verify.* TO 'tgbot_user'@'localhost';
+CREATE DATABASE exabot_verify CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+CREATE USER 'exabot_user'@'localhost' IDENTIFIED BY 'your_secure_password';
+GRANT ALL PRIVILEGES ON exabot_verify.* TO 'exabot_user'@'localhost';
 FLUSH PRIVILEGES;
 EXIT;
 ```
@@ -295,13 +295,13 @@ MYSQL_HOST=localhost         # Local deployment
 MYSQL_PORT=3306
 
 # Database username (required)
-MYSQL_USER=tgbot_user
+MYSQL_USER=exabot_user
 
 # Database password (required)
 MYSQL_PASSWORD=your_secure_password
 
 # Database name (required)
-MYSQL_DATABASE=tgbot_verify
+MYSQL_DATABASE=exabot_verify
 ```
 
 ### Points System
@@ -421,13 +421,13 @@ tail -f logs/bot.log
 
 ```bash
 # Full backup
-mysqldump -u tgbot_user -p tgbot_verify > backup_$(date +%Y%m%d).sql
+mysqldump -u exabot_user -p exabot_verify > backup_$(date +%Y%m%d).sql
 
 # Data only backup
-mysqldump -u tgbot_user -p --no-create-info tgbot_verify > data_backup.sql
+mysqldump -u exabot_user -p --no-create-info exabot_verify > data_backup.sql
 
 # Restore from backup
-mysql -u tgbot_user -p tgbot_verify < backup.sql
+mysql -u exabot_user -p exabot_verify < backup.sql
 ```
 
 ### Updating Code
@@ -450,7 +450,7 @@ python bot.py
 
 #### Using systemd (Recommended for Linux)
 
-Create a service file at `/etc/systemd/system/tgbot-verify.service`:
+Create a service file at `/etc/systemd/system/exabot-verify.service`:
 
 ```ini
 [Unit]
@@ -460,8 +460,8 @@ After=network.target mysql.service
 [Service]
 Type=simple
 User=ubuntu
-WorkingDirectory=/path/to/tgbot-verify
-ExecStart=/path/to/tgbot-verify/venv/bin/python bot.py
+WorkingDirectory=/path/to/ExaBot-verify
+ExecStart=/path/to/ExaBot-verify/venv/bin/python bot.py
 Restart=always
 RestartSec=10
 
@@ -473,9 +473,9 @@ Start the service:
 
 ```bash
 sudo systemctl daemon-reload
-sudo systemctl enable tgbot-verify
-sudo systemctl start tgbot-verify
-sudo systemctl status tgbot-verify
+sudo systemctl enable exabot-verify
+sudo systemctl start exabot-verify
+sudo systemctl status exabot-verify
 ```
 
 #### Using Supervisor
@@ -486,16 +486,16 @@ Install Supervisor:
 sudo apt install supervisor
 ```
 
-Create a config file at `/etc/supervisor/conf.d/tgbot-verify.conf`:
+Create a config file at `/etc/supervisor/conf.d/exabot-verify.conf`:
 
 ```ini
-[program:tgbot-verify]
-directory=/path/to/tgbot-verify
-command=/path/to/tgbot-verify/venv/bin/python bot.py
+[program:exabot-verify]
+directory=/path/to/ExaBot-verify
+command=/path/to/ExaBot-verify/venv/bin/python bot.py
 autostart=true
 autorestart=true
-stderr_logfile=/var/log/tgbot-verify.err.log
-stdout_logfile=/var/log/tgbot-verify.out.log
+stderr_logfile=/var/log/exabot-verify.err.log
+stdout_logfile=/var/log/exabot-verify.out.log
 user=ubuntu
 ```
 
@@ -504,7 +504,7 @@ Start:
 ```bash
 sudo supervisorctl reread
 sudo supervisorctl update
-sudo supervisorctl start tgbot-verify
+sudo supervisorctl start exabot-verify
 ```
 
 ---
@@ -519,10 +519,10 @@ sudo supervisorctl start tgbot-verify
 2. **Restrict Database Access**
    ```sql
    -- Allow local connections only
-   CREATE USER 'tgbot_user'@'localhost' IDENTIFIED BY 'password';
+   CREATE USER 'exabot_user'@'localhost' IDENTIFIED BY 'password';
    
    -- Allow a specific IP
-   CREATE USER 'tgbot_user'@'192.168.1.100' IDENTIFIED BY 'password';
+   CREATE USER 'exabot_user'@'192.168.1.100' IDENTIFIED BY 'password';
    ```
 
 3. **Configure Firewall**
@@ -548,7 +548,7 @@ sudo supervisorctl start tgbot-verify
 ## 📞 Support
 
 - 📺 Telegram Channel: https://t.me/pk_oa
-- 🐛 Bug Reports: [GitHub Issues](https://github.com/PastKing/tgbot-verify/issues)
+- 🐛 Bug Reports: [GitHub Issues](https://github.com/ExaBot/ExaBot-verify/issues)
 
 ---
 

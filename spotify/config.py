@@ -1,7 +1,7 @@
 # SheerID Verification Configuration
 
 # SheerID API settings
-PROGRAM_ID = '67c8c14f5f17a83b745e3f82'
+PROGRAM_ID = '63fd266996552d469aea40e1'
 SHEERID_BASE_URL = 'https://services.sheerid.com'
 MY_SHEERID_URL = 'https://my.sheerid.com'
 
@@ -134,4 +134,11 @@ SCHOOLS = {
 
 # Default school
 DEFAULT_SCHOOL_ID = '2565'
+
+# CAPTCHA settings (for SheerID 2026 update)
+CAPTCHA_SERVICE = ''
+CAPTCHA_API_KEY = ''
+CAPTCHA_SOLVE_TIMEOUT = 120
+SHEERID_CAPTCHA_SITEKEY = ''
+SHEERID_CAPTCHA_PAGE_URL = 'https://services.sheerid.com/verify/'
 

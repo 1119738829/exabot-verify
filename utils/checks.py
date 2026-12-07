@@ -16,10 +16,10 @@ def is_group_chat(update: Update) -> bool:
 
 
 async def reject_group_command(update: Update) -> bool:
-    """Restrict group chats to /verify, /verify2, /verify3, /verify4, /verify5, and /qd."""
+    """Restrict group chats to verification commands and /qd."""
     if is_group_chat(update):
         await update.message.reply_text(
-            "Group chats only support /verify /verify2 /verify3 /verify4 /verify5 /qd. "
+            "Group chats only support /verify /verify2 /verify3 /verify4 /verify5 /verify6 /qd. "
             "Please use other commands in a private chat."
         )
         return True

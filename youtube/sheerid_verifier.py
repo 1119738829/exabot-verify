@@ -1,95 +1,72 @@
-"""SheerID 学生验证主程序"""
-import re
-import random
+"""SheerID Student Verifier - YouTube Student Premium."""
 import logging
-import httpx
-from typing import Dict, Optional, Tuple
+import time
+from typing import Dict, Optional
+
+from utils.captcha_solver import CaptchaSolver
+from utils.sheerid_base import BaseSheerIDVerifier
 
 from . import config
 from .name_generator import NameGenerator, generate_email, generate_birth_date
 from .img_generator import generate_psu_email, generate_image
 
-# 配置日志
+# Configure logging
 logging.basicConfig(
     level=logging.INFO,
-    format='[%(asctime)s] [%(levelname)s] %(message)s',
-    datefmt='%H:%M:%S'
+    format="[%(asctime)s] [%(levelname)s] %(message)s",
+    datefmt="%H:%M:%S",
 )
 logger = logging.getLogger(__name__)
 
+# Global CAPTCHA solver instance (auto-solving fallback)
+_captcha_solver = CaptchaSolver(
+    service=config.CAPTCHA_SERVICE,
+    api_key=config.CAPTCHA_API_KEY,
+    timeout=config.CAPTCHA_SOLVE_TIMEOUT,
+    sitekey=config.SHEERID_CAPTCHA_SITEKEY,
+    page_url=config.SHEERID_CAPTCHA_PAGE_URL,
+)
 
-class SheerIDVerifier:
-    """SheerID 学生身份验证器"""
+
+class SheerIDVerifier(BaseSheerIDVerifier):
+    """SheerID student identity verifier for YouTube Student Premium."""
 
     def __init__(self, verification_id: str):
-        self.verification_id = verification_id
-        self.device_fingerprint = self._generate_device_fingerprint()
-        self.http_client = httpx.Client(timeout=30.0)
-
-    def __del__(self):
-        if hasattr(self, "http_client"):
-            self.http_client.close()
-
-    @staticmethod
-    def _generate_device_fingerprint() -> str:
-        chars = '0123456789abcdef'
-        return ''.join(random.choice(chars) for _ in range(32))
-
-    @staticmethod
-    def normalize_url(url: str) -> str:
-        """规范化 URL（保留原样）"""
-        return url
-
-    @staticmethod
-    def parse_verification_id(url: str) -> Optional[str]:
-        match = re.search(r"verificationId=([a-f0-9]+)", url, re.IGNORECASE)
-        if match:
-            return match.group(1)
-        return None
-
-    def _sheerid_request(
-        self, method: str, url: str, body: Optional[Dict] = None
-    ) -> Tuple[Dict, int]:
-        """发送 SheerID API 请求"""
-        headers = {
-            "Content-Type": "application/json",
-        }
-
-        try:
-            response = self.http_client.request(
-                method=method, url=url, json=body, headers=headers
-            )
-            try:
-                data = response.json()
-            except Exception:
-                data = response.text
-            return data, response.status_code
-        except Exception as e:
-            logger.error(f"SheerID 请求失败: {e}")
-            raise
-
-    def _upload_to_s3(self, upload_url: str, img_data: bytes) -> bool:
-        """上传 PNG 到 S3"""
-        try:
-            headers = {"Content-Type": "image/png"}
-            response = self.http_client.put(
-                upload_url, content=img_data, headers=headers, timeout=60.0
-            )
-            return 200 <= response.status_code < 300
-        except Exception as e:
-            logger.error(f"S3 上传失败: {e}")
-            return False
+        super().__init__(
+            verification_id=verification_id,
+            program_id=config.PROGRAM_ID,
+            base_url=config.SHEERID_BASE_URL,
+            my_sheerid_url=config.MY_SHEERID_URL,
+            captcha_solver=_captcha_solver,
+        )
 
     def verify(
         self,
-        first_name: str = None,
-        last_name: str = None,
-        email: str = None,
-        birth_date: str = None,
-        school_id: str = None,
+        first_name: Optional[str] = None,
+        last_name: Optional[str] = None,
+        email: Optional[str] = None,
+        birth_date: Optional[str] = None,
+        school_id: Optional[str] = None,
+        poll_for_result: bool = False,
+        max_poll_wait: int = 60,
+        poll_interval: int = 10,
+        captcha_token: Optional[str] = None,
     ) -> Dict:
-        """执行验证流程，移除状态轮询以减少耗时"""
+        """Execute the full YouTube Student Premium verification flow.
+
+        Args:
+            captcha_token: hCaptcha / Turnstile token required by SheerID 2026 API.
+            poll_for_result: Whether to poll SheerID for final result.
+            max_poll_wait: Maximum seconds to wait for result.
+            poll_interval: Seconds between poll attempts.
+
+        Returns:
+            Dict with verification result
+        """
         try:
+            if captcha_token:
+                self.set_captcha_token(captcha_token)
+
             current_step = "initial"
 
             if not first_name or not last_name:
@@ -105,20 +82,20 @@ class SheerIDVerifier:
             if not birth_date:
                 birth_date = generate_birth_date()
 
-            logger.info(f"学生信息: {first_name} {last_name}")
-            logger.info(f"邮箱: {email}")
-            logger.info(f"学校: {school['name']}")
-            logger.info(f"生日: {birth_date}")
-            logger.info(f"验证 ID: {self.verification_id}")
+            logger.info("Student info: %s %s", first_name, last_name)
+            logger.info("Email: %s", email)
+            logger.info("School: %s", school["name"])
+            logger.info("Birth date: %s", birth_date)
+            logger.info("Verification ID: %s", self.verification_id)
 
-            # 生成学生证 PNG
-            logger.info("步骤 1/4: 生成学生证 PNG...")
+            # Step 1: Generate student ID PNG
+            logger.info("Step 1/4: Generating student ID PNG...")
             img_data = generate_image(first_name, last_name, school_id)
             file_size = len(img_data)
-            logger.info(f"✅ PNG 大小: {file_size / 1024:.2f}KB")
+            logger.info("PNG size: %.2f KB", file_size / 1024)
 
-            # 提交学生信息
-            logger.info("步骤 2/4: 提交学生信息...")
+            # Step 2: Submit student personal info
+            logger.info("Step 2/4: Submitting student information...")
             step2_body = {
                 "firstName": first_name,
                 "lastName": last_name,
@@ -132,120 +109,215 @@ class SheerIDVerifier:
                 },
                 "deviceFingerprintHash": self.device_fingerprint,
                 "locale": "en-US",
-                "metadata": {
-                    "marketConsentValue": False,
-                    "refererUrl": f"{config.SHEERID_BASE_URL}/verify/{config.PROGRAM_ID}/?verificationId={self.verification_id}",
-                    "verificationId": self.verification_id,
-                    "flags": '{"collect-info-step-email-first":"default","doc-upload-considerations":"default","doc-upload-may24":"default","doc-upload-redesign-use-legacy-message-keys":false,"docUpload-assertion-checklist":"default","font-size":"default","include-cvec-field-france-student":"not-labeled-optional"}',
-                    "submissionOptIn": "By submitting the personal information above, I acknowledge that my personal information is being collected under the privacy policy of the business from which I am seeking a discount",
-                },
+                "metadata": self._inject_captcha(
+                    {
+                        "marketConsentValue": False,
+                        "refererUrl": (
+                            f"{config.SHEERID_BASE_URL}/verify/{config.PROGRAM_ID}/"
+                            f"?verificationId={self.verification_id}"
+                        ),
+                        "verificationId": self.verification_id,
+                        "flags": (
+                            '{"collect-info-step-email-first":"default",'
+                            '"doc-upload-considerations":"default",'
+                            '"doc-upload-may24":"default",'
+                            '"doc-upload-redesign-use-legacy-message-keys":false,'
+                            '"docUpload-assertion-checklist":"default",'
+                            '"font-size":"default",'
+                            '"include-cvec-field-france-student":"not-labeled-optional"}'
+                        ),
+                        "submissionOptIn": (
+                            "By submitting the personal information above, I acknowledge that "
+                            "my personal information is being collected under the privacy policy "
+                            "of the business from which I am seeking a discount"
+                        ),
+                    }
+                ),
             }
 
-            step2_data, step2_status = self._sheerid_request(
+            step2_data, step2_status = self._request(
                 "POST",
-                f"{config.SHEERID_BASE_URL}/rest/v2/verification/{self.verification_id}/step/collectStudentPersonalInfo",
+                (
+                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
+                    f"{self.verification_id}/step/collectStudentPersonalInfo"
+                ),
                 step2_body,
             )
 
             if step2_status != 200:
-                raise Exception(f"步骤 2 失败 (状态码 {step2_status}): {step2_data}")
-            if step2_data.get("currentStep") == "error":
-                error_msg = ", ".join(step2_data.get("errorIds", ["Unknown error"]))
-                raise Exception(f"步骤 2 错误: {error_msg}")
+                raise Exception(
+                    f"Step 2 failed (status {step2_status}): {step2_data}"
+                )
+            self._check_step_error(step2_data, "Step 2")
 
-            logger.info(f"✅ 步骤 2 完成: {step2_data.get('currentStep')}")
+            logger.info("Step 2 completed: %s", step2_data.get("currentStep"))
             current_step = step2_data.get("currentStep", current_step)
 
-            # 跳过 SSO（如需要）
+            # Step 3: Skip SSO if needed
             if current_step in ["sso", "collectStudentPersonalInfo"]:
-                logger.info("步骤 3/4: 跳过 SSO 验证...")
-                step3_data, _ = self._sheerid_request(
+                logger.info("Step 3/4: Skipping SSO verification...")
+                step3_data, _ = self._request(
                     "DELETE",
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/{self.verification_id}/step/sso",
+                    (
+                        f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
+                        f"{self.verification_id}/step/sso"
+                    ),
                 )
-                logger.info(f"✅ 步骤 3 完成: {step3_data.get('currentStep')}")
+                logger.info("Step 3 completed: %s", step3_data.get("currentStep"))
                 current_step = step3_data.get("currentStep", current_step)
 
-            # 上传文档并完成提交
-            logger.info("步骤 4/4: 请求并上传文档...")
+            # Step 4: Upload document and complete
+            logger.info("Step 4/4: Requesting upload URL and submitting document...")
             step4_body = {
                 "files": [
-                    {"fileName": "student_card.png", "mimeType": "image/png", "fileSize": file_size}
+                    {
+                        "fileName": "student_card.png",
+                        "mimeType": "image/png",
+                        "fileSize": file_size,
+                    }
                 ]
             }
-            step4_data, step4_status = self._sheerid_request(
+            step4_data, step4_status = self._request(
                 "POST",
-                f"{config.SHEERID_BASE_URL}/rest/v2/verification/{self.verification_id}/step/docUpload",
+                (
+                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
+                    f"{self.verification_id}/step/docUpload"
+                ),
                 step4_body,
             )
             if not step4_data.get("documents"):
-                raise Exception("未能获取上传 URL")
+                raise Exception("Failed to obtain upload URL")
 
             upload_url = step4_data["documents"][0]["uploadUrl"]
-            logger.info("✅ 获取上传 URL 成功")
-            if not self._upload_to_s3(upload_url, img_data):
-                raise Exception("S3 上传失败")
-            logger.info("✅ 学生证上传成功")
+            logger.info("Upload URL obtained successfully")
+            if not self._upload_to_s3(upload_url, img_data, "image/png"):
+                raise Exception("S3 upload failed")
+            logger.info("Student ID uploaded successfully")
 
-            step6_data, _ = self._sheerid_request(
+            step6_data, _ = self._request(
                 "POST",
-                f"{config.SHEERID_BASE_URL}/rest/v2/verification/{self.verification_id}/step/completeDocUpload",
+                (
+                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
+                    f"{self.verification_id}/step/completeDocUpload"
+                ),
             )
-            logger.info(f"✅ 文档提交完成: {step6_data.get('currentStep')}")
+            logger.info(
+                "Document submission completed: %s", step6_data.get("currentStep")
+            )
             final_status = step6_data
 
-            # 不做状态轮询，直接返回等待审核
-            return {
+            result = {
                 "success": True,
                 "pending": True,
-                "message": "文档已提交，等待审核",
+                "message": "Document submitted, awaiting review",
                 "verification_id": self.verification_id,
-                "redirect_url": final_status.get("redirectUrl"),
+                "redirect_url": final_status.get("redirectUrl")
+                if isinstance(final_status, dict)
+                else None,
                 "status": final_status,
             }
 
+            # Optional: poll SheerID for final result
+            if poll_for_result:
+                logger.info("Polling for verification result (max %ds)...", max_poll_wait)
+                polled = self._poll_for_result(max_poll_wait, poll_interval)
+                if polled:
+                    result["success"] = polled.get("success", False)
+                    result["pending"] = polled.get("pending", True)
+                    result["message"] = polled.get("message", result["message"])
+                    result["reward_code"] = polled.get("reward_code")
+                    result["status"] = polled.get("status", final_status)
+
+            return result
+
         except Exception as e:
-            logger.error(f"❌ 验证失败: {e}")
-            return {"success": False, "message": str(e), "verification_id": self.verification_id}
+            logger.error("Verification failed: %s", e)
+            return {
+                "success": False,
+                "message": str(e),
+                "verification_id": self.verification_id,
+            }
+
+    def _poll_for_result(
+        self, max_wait: int, interval: int
+    ) -> Optional[Dict]:
+        """Poll my.sheerid.com for the final verification result."""
+        start_time = time.time()
+        while True:
+            elapsed = int(time.time() - start_time)
+            if elapsed >= max_wait:
+                logger.info("Polling timed out after %ds", elapsed)
+                return None
+
+            try:
+                status_data, status_code = self.fetch_verification_status(
+                    self.verification_id
+                )
+                if status_code == 200 and isinstance(status_data, dict):
+                    current_step = status_data.get("currentStep")
+                    reward_code = self.extract_reward_code(status_data)
+
+                    if current_step == "success":
+                        return {
+                            "success": True,
+                            "pending": False,
+                            "message": "Verification approved",
+                            "reward_code": reward_code,
+                            "status": status_data,
+                        }
+                    elif current_step == "error":
+                        error_ids = status_data.get("errorIds", [])
+                        return {
+                            "success": False,
+                            "pending": False,
+                            "message": f"Verification failed: {', '.join(error_ids) if error_ids else 'Unknown error'}",
+                            "status": status_data,
+                        }
+            except Exception as e:
+                logger.warning("Polling error: %s", e)
+
+            time.sleep(interval)
 
 
 def main():
-    """主函数 - 命令行界面"""
+    """Command-line interface."""
     import sys
 
     print("=" * 60)
-    print("SheerID 学生身份验证工具 (Python版)")
+    print("SheerID Student Identity Verification Tool - YouTube Student Premium")
     print("=" * 60)
     print()
 
     if len(sys.argv) > 1:
         url = sys.argv[1]
     else:
-        url = input("请输入 SheerID 验证 URL: ").strip()
+        url = input("Enter SheerID verification URL: ").strip()
 
     if not url:
-        print("❌ 错误: 未提供 URL")
+        print("Error: No URL provided")
         sys.exit(1)
 
     verification_id = SheerIDVerifier.parse_verification_id(url)
     if not verification_id:
-        print("❌ 错误: 无效的验证 ID 格式")
+        print("Error: Invalid verification ID format")
         sys.exit(1)
 
-    print(f"✅ 解析到验证 ID: {verification_id}")
+    print(f"Parsed verification ID: {verification_id}")
     print()
 
-    verifier = SheerIDVerifier(verification_id)
-    result = verifier.verify()
+    with SheerIDVerifier(verification_id) as verifier:
+        result = verifier.verify()
 
     print()
     print("=" * 60)
-    print("验证结果:")
+    print("Verification Result:")
     print("=" * 60)
-    print(f"状态: {'✅ 成功' if result['success'] else '❌ 失败'}")
-    print(f"消息: {result['message']}")
+    print(f"Status: {'Success' if result['success'] else 'Failed'}")
+    print(f"Message: {result['message']}")
     if result.get("redirect_url"):
-        print(f"跳转 URL: {result['redirect_url']}")
+        print(f"Redirect URL: {result['redirect_url']}")
+    if result.get("reward_code"):
+        print(f"Reward Code: {result['reward_code']}")
     print("=" * 60)
 
     return 0 if result["success"] else 1

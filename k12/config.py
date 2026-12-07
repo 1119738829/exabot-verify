@@ -65,4 +65,11 @@ SCHOOLS = {
 # Default school
 DEFAULT_SCHOOL_ID = '3995910'
 
+# CAPTCHA settings (for SheerID 2026 update)
+CAPTCHA_SERVICE = ''
+CAPTCHA_API_KEY = ''
+CAPTCHA_SOLVE_TIMEOUT = 120
+SHEERID_CAPTCHA_SITEKEY = ''
+SHEERID_CAPTCHA_PAGE_URL = 'https://services.sheerid.com/verify/'
+
 
