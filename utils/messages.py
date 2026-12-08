@@ -39,6 +39,7 @@ def get_about_message() -> str:
         f"- Daily check-in: +{CHECKIN_REWARD} credit(s)\n"
         f"- Referrals: +{INVITE_REWARD} credit(s) per user\n"
         "- Redeem keys via /use <key>\n"
+        "- Buy credit packages via /buy\n"
         f"- Channel: {CHANNEL_URL}\n"
         "\n"
         "Usage:\n"
@@ -63,6 +64,9 @@ def get_help_message(is_admin: bool = False) -> str:
         f"/qd - Daily check-in (+{CHECKIN_REWARD} credit(s))\n"
         f"/invite - Get referral link (+{INVITE_REWARD} credit(s)/user)\n"
         "/use <key> - Redeem a credit key\n"
+        "/buy [package] - Buy credit packages with Telegram Stars / Payments "
+        "(lists the packages without an argument)\n"
+        "/orders - Show your payment orders\n"
         f"/verify <url> - Gemini One Pro verification (-{VERIFY_COST} credit(s))\n"
         f"/verify2 <url> - ChatGPT Teacher K12 verification (-{VERIFY_COST} credit(s))\n"
         f"/verify3 <url> - Spotify Student verification (-{VERIFY_COST} credit(s))\n"
@@ -90,6 +94,13 @@ def get_help_message(is_admin: bool = False) -> str:
             "/health - Show database, CAPTCHA and concurrency status\n"
             "/setprogram <platform> <program_id> - Update a platform program ID\n"
             "/resetprogram <platform> - Remove a program ID override\n"
+            "/confirmorder <order_id> [reference] - Confirm a manual payment\n"
+            "/cancelorder <order_id> - Cancel a pending payment order\n"
+            "/refundorder <order_id> [stars] - Refund a paid order "
+            "(Telegram Stars are refunded via Telegram)\n"
+            "/paystats - Show payment status and order totals\n"
+            "/setpackages <json> - Update the credit packages\n"
+            "/resetpackages - Restore the default credit packages\n"
         )
 
     return msg
@@ -102,7 +113,8 @@ def get_insufficient_balance_message(current_balance: int) -> str:
         "Ways to earn credits:\n"
         "- Daily check-in: /qd\n"
         "- Invite friends: /invite\n"
-        "- Redeem a key: /use <key>"
+        "- Redeem a key: /use <key>\n"
+        "- Buy a package: /buy (Telegram Stars or your admin's payment method)"
     )
 
 

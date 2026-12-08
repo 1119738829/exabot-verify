@@ -79,6 +79,15 @@ services:
       # Concurrency tuning (optional)
       - VERIFY_MAX_CONCURRENCY=${VERIFY_MAX_CONCURRENCY:-}
 
+      # Payment process (optional: stars / telegram / manual / disabled)
+      # stars needs no token - Telegram charges the Stars directly
+      - PAYMENT_PROVIDER=${PAYMENT_PROVIDER:-manual}
+      - TELEGRAM_PAYMENT_TOKEN=${TELEGRAM_PAYMENT_TOKEN:-}
+      - PAYMENT_CURRENCY=${PAYMENT_CURRENCY:-USD}
+      - PAYMENT_STARS_PER_USD=${PAYMENT_STARS_PER_USD:-50}
+      - PAYMENT_INSTRUCTIONS=${PAYMENT_INSTRUCTIONS:-}
+      - PAYMENT_PACKAGES=${PAYMENT_PACKAGES:-}
+
     # 日志持久化
     volumes:
       - ./logs:/app/logs
