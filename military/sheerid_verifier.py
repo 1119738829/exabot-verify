@@ -146,7 +146,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 "dischargeDate": discharge_date,
                 "locale": "en-US",
                 "country": "US",
-                "metadata": self._inject_captcha(
+                "metadata": self._prepare_captcha(
                     {
                         "marketConsentValue": False,
                         "refererUrl": "",
@@ -167,6 +167,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                         ),
                     }
                 ),
+                **self._captcha_body_fields(),
             }
 
             step2_data, step2_status = self._request("POST", target_url, step2_body)

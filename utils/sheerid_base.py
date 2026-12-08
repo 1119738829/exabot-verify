@@ -129,29 +129,41 @@ class BaseSheerIDVerifier:
             )
             return False
 
-    def _inject_captcha(self, metadata: Dict) -> Dict:
-        """Inject CAPTCHA token into request metadata.
+    def _prepare_captcha(self, metadata: Dict) -> Dict:
+        """Obtain a CAPTCHA token for this request and return ``metadata`` unchanged.
 
-        If no manual token is set, attempts automatic solving as fallback.
+        If no manual token is set, attempts automatic solving as fallback. The
+        token is **not** stored in ``metadata``: SheerID's
+        ``collectStudentPersonalInfo`` schema defines ``captchaToken`` as a
+        top-level sibling of ``metadata``, so callers must merge the result of
+        :meth:`_captcha_body_fields` into the request body.
         """
         self._require_open_attempt()
         if not self.captcha_token:
             self._auto_solve_captcha(self.resolve_captcha_page_url(metadata))
+        return metadata
 
+    def _captcha_body_fields(self) -> Dict:
+        """Return the top-level request fields that carry the CAPTCHA token.
+
+        SheerID expects ``{"captchaToken": "<token>", ...}`` next to
+        ``metadata`` in the step body. Nesting it inside ``metadata`` makes the
+        server ignore it and answer ``invalidCaptchaToken``.
+        """
+        self._require_open_attempt()
         if self.captcha_token:
-            metadata["captchaToken"] = self.captcha_token
-        elif self._solve_attempted:
+            return {"captchaToken": self.captcha_token}
+        if self._solve_attempted:
             raise ValueError(
                 f"CAPTCHA provider returned no token ({self._solver_state.get('status', 'unknown')}); "
                 "information was not submitted. No replacement task requested. Provider charges may apply."
             )
-        else:
-            logger.warning(
-                "No CAPTCHA token available for this request; SheerID is "
-                "expected to reject it (solver configured=%s)",
-                bool(self.captcha_solver and self.captcha_solver.is_enabled()),
-            )
-        return metadata
+        logger.warning(
+            "No CAPTCHA token available for this request; SheerID is "
+            "expected to reject it (solver configured=%s)",
+            bool(self.captcha_solver and self.captcha_solver.is_enabled()),
+        )
+        return {}
 
     def describe_captcha_state(self) -> Dict:
         """Return a secret-free snapshot of the CAPTCHA state for logging."""
@@ -281,14 +293,15 @@ class BaseSheerIDVerifier:
     ) -> Tuple[object, int]:
         """Submit once. A rejection is authoritative, not a reason to spend again."""
         self._require_open_attempt()
-        metadata = body.get("metadata") if isinstance(body, dict) else None
-        carries_token = isinstance(metadata, dict) and bool(metadata.get("captchaToken"))
+        payload = body if isinstance(body, dict) else None
+        metadata = payload.get("metadata") if payload else None
+        carries_token = bool(payload and payload.get("captchaToken"))
         if carries_token:
             if self._captcha_submission_started:
                 raise ValueError("This attempt already submitted a CAPTCHA token; not resubmitting.")
             # Mark before I/O: a timeout may happen after the server received it.
             self._captcha_submission_started = True
-        if isinstance(metadata, dict):
+        if isinstance(metadata, dict) or carries_token:
             stage = "Submitting information to SheerID"
         elif url.endswith("/step/completeDocUpload"):
             stage = "Finalizing the document submission with SheerID"

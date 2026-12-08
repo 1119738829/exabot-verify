@@ -15,7 +15,7 @@ class AttemptTests(unittest.TestCase):
         self.verifier._send_request = Mock(return_value=(self.rejection, 400))
 
     def submit(self):
-        body = {"metadata": self.verifier._inject_captcha({})}
+        body = {"metadata": self.verifier._prepare_captcha({}), **self.verifier._captcha_body_fields()}
         self.assertEqual(self.verifier._request("POST", "mock", body), (self.rejection, 400))
         self.verifier._send_request.assert_called_once()
         return self.verifier.describe_captcha_state()
@@ -34,7 +34,7 @@ class AttemptTests(unittest.TestCase):
         self.assertEqual(state["token_source"], "solver")
         self.assertFalse(state["retry_used"])
         with self.assertRaisesRegex(ValueError, "stopped"):
-            self.verifier._inject_captcha({})
+            self.verifier._captcha_body_fields()
         with self.assertRaisesRegex(ValueError, "stopped"):
             self.verifier._request("POST", "next-step")
         self.verifier._send_request.assert_called_once()
@@ -43,14 +43,15 @@ class AttemptTests(unittest.TestCase):
         self.solver.solve_hcaptcha.return_value = None
         for _ in range(2):
             with self.assertRaisesRegex(ValueError, "CAPTCHA provider"):
-                self.verifier._inject_captcha({})
+                self.verifier._prepare_captcha({})
+                self.verifier._captcha_body_fields()
         self.solver.solve_hcaptcha.assert_called_once()
         self.verifier._send_request.assert_not_called()
 
     def test_ambiguous_submission_cannot_replay_a_token(self):
         self.verifier._send_request.side_effect = TimeoutError
         self.verifier.set_captcha_token("manual-fixture")
-        body = {"metadata": self.verifier._inject_captcha({})}
+        body = {"metadata": self.verifier._prepare_captcha({}), **self.verifier._captcha_body_fields()}
         with self.assertRaises(TimeoutError):
             self.verifier._request("POST", "mock", body)
         with self.assertRaisesRegex(ValueError, "not resubmitting"):
