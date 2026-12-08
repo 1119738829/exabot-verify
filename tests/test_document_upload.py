@@ -1,4 +1,5 @@
 """Tests for SheerID's docUpload step: request shape, response handling, errors."""
+import time
 import unittest
 
 from utils.sheerid_base import BaseSheerIDVerifier, SheerIDStepError
@@ -256,6 +257,8 @@ class UploadAndCompleteTests(unittest.TestCase):
 
         def scripted(method, url, body=None, timeout=None):
             recorder.calls.append({"method": method, "url": url, "body": body})
+            if method == "GET":
+                return {"currentStep": "emailLoop"}, 200
             if url.endswith("/step/emailLoop"):
                 return {"currentStep": "docUpload"}, 200
             return {"currentStep": "docUpload"}, 200
@@ -265,17 +268,24 @@ class UploadAndCompleteTests(unittest.TestCase):
         step = verifier._advance_to_document_upload("emailLoop")
 
         self.assertEqual(step, "docUpload")
-        self.assertEqual(recorder.calls[0]["method"], "DELETE")
-        self.assertTrue(recorder.calls[0]["url"].endswith("/step/emailLoop"))
+        # The step is read from SheerID before the loop is skipped.
+        self.assertEqual(recorder.calls[0]["method"], "GET")
+        self.assertEqual(recorder.calls[1]["method"], "DELETE")
+        self.assertTrue(recorder.calls[1]["url"].endswith("/step/emailLoop"))
 
     def test_other_waiting_steps_are_not_uploaded(self):
-        verifier = make_verifier(Recorder())
+        def scripted(method, url, body=None, timeout=None):
+            return {"currentStep": "smsLoop"}, 200
+
+        verifier = make_verifier(scripted)
 
         with self.assertRaisesRegex(SheerIDStepError, "not 'docUpload'"):
             verifier._advance_to_document_upload("smsLoop")
 
     def test_email_loop_failure_keeps_the_http_status(self):
         def scripted(method, url, body=None, timeout=None):
+            if method == "GET":
+                return {"currentStep": "emailLoop"}, 200
             return {"currentStep": "error", "errorIds": ["invalidRequest"]}, 400
 
         verifier = make_verifier(scripted)
@@ -315,11 +325,17 @@ class SpotifyDocumentFlowTests(unittest.TestCase):
         spotify_module.generate_image = lambda *a, **kw: PNG
         calls = []
 
+        state = {"step": "collectStudentPersonalInfo"}
+
         def fake_request(method, url, body=None, timeout=None):
             calls.append((method, url, body))
+            if method == "GET":
+                return {"currentStep": state["step"]}, 200
             if url.endswith("/step/collectStudentPersonalInfo"):
+                state["step"] = "emailLoop"
                 return {"currentStep": "emailLoop"}, 200
             if url.endswith("/step/emailLoop"):
+                state["step"] = "docUpload"
                 return {"currentStep": "docUpload"}, 200
             if url.endswith("/step/docUpload"):
                 return {
@@ -355,7 +371,11 @@ class SpotifyDocumentFlowTests(unittest.TestCase):
 
         self.assertTrue(result["success"], result.get("message"))
         self.assertEqual(uploads, [("https://upload.example.com/1", len(PNG), "image/png")])
-        paths = [url.rsplit("/rest/v2/verification/", 1)[-1] for _, url, _ in calls]
+        paths = [
+            url.rsplit("/rest/v2/verification/", 1)[-1]
+            for method, url, _ in calls
+            if method != "GET"
+        ]
         self.assertEqual(
             paths,
             [
@@ -365,6 +385,123 @@ class SpotifyDocumentFlowTests(unittest.TestCase):
                 f"{VERIFICATION_ID}/step/completeDocUpload",
             ],
         )
+
+
+class VerificationSessionTests(unittest.TestCase):
+    """A link whose verification already errored or expired must not be reused."""
+
+    PROGRAM_ID = "6801234567890abcdef1234"
+
+    def _verifier(self, scripted):
+        verifier = BaseSheerIDVerifier(
+            verification_id=VERIFICATION_ID, program_id=self.PROGRAM_ID
+        )
+        verifier._request = scripted
+        return verifier
+
+    def test_errored_verification_is_replaced_with_a_fresh_one(self):
+        calls = []
+
+        def scripted(method, url, body=None, timeout=None):
+            calls.append((method, url, body))
+            if method == "GET":
+                return (
+                    {
+                        "verificationId": VERIFICATION_ID,
+                        "currentStep": "error",
+                        "errorIds": ["invalidStep"],
+                        "systemErrorMessage": "can not perform step",
+                    },
+                    200,
+                )
+            if "/verification/program/" in url:
+                return {"verificationId": "new-verification-id", "currentStep": "docUpload"}, 200
+            raise AssertionError(f"unexpected request: {method} {url}")
+
+        verifier = self._verifier(scripted)
+        payload, _ = verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"firstName": "A", "lastName": "B"}
+        )
+
+        self.assertEqual(payload["verificationId"], "new-verification-id")
+        self.assertEqual(verifier.verification_id, "new-verification-id")
+        self.assertEqual(verifier.previous_verification_id, VERIFICATION_ID)
+        self.assertIn(
+            f"/rest/v2/verification/program/{self.PROGRAM_ID}"
+            "/step/collectStudentPersonalInfo",
+            calls[-1][1],
+        )
+
+    def test_stale_verification_is_replaced_using_its_created_time(self):
+        created_ms = int((time.time() - 3 * 3600) * 1000)
+        urls = []
+
+        def scripted(method, url, body=None, timeout=None):
+            urls.append(url)
+            if method == "GET":
+                return {"currentStep": "collectStudentPersonalInfo", "created": created_ms}, 200
+            return {"verificationId": "fresh-id", "currentStep": "docUpload"}, 200
+
+        verifier = self._verifier(scripted)
+        verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertEqual(verifier.verification_id, "fresh-id")
+        self.assertIn("/verification/program/", urls[-1])
+        self.assertNotIn(VERIFICATION_ID, urls[-1])
+
+    def test_recent_verification_on_the_same_step_is_submitted_directly(self):
+        urls = []
+
+        def scripted(method, url, body=None, timeout=None):
+            urls.append(url)
+            if method == "GET":
+                return {
+                    "currentStep": "collectStudentPersonalInfo",
+                    "created": int(time.time() * 1000),
+                }, 200
+            return {"currentStep": "docUpload"}, 200
+
+        verifier = self._verifier(scripted)
+        verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertEqual(verifier.verification_id, VERIFICATION_ID)
+        self.assertIsNone(verifier.previous_verification_id)
+        self.assertIn(f"/{VERIFICATION_ID}/step/collectStudentPersonalInfo", urls[-1])
+
+    def test_unknown_verification_starts_a_fresh_one(self):
+        def scripted(method, url, body=None, timeout=None):
+            if method == "GET":
+                return {"currentStep": "error", "errorIds": ["verificationNotFound"]}, 404
+            return {"verificationId": "from-404", "currentStep": "docUpload"}, 200
+
+        verifier = self._verifier(scripted)
+        verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertEqual(verifier.verification_id, "from-404")
+
+    def test_unexpected_step_is_refused_instead_of_posted(self):
+        def scripted(method, url, body=None, timeout=None):
+            if method == "GET":
+                return {"currentStep": "smsLoop", "created": int(time.time() * 1000)}, 200
+            raise AssertionError("no step should be submitted")
+
+        verifier = self._verifier(scripted)
+
+        with self.assertRaisesRegex(SheerIDStepError, "expects 'smsLoop'"):
+            verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+    def test_already_past_the_info_step_is_not_submitted_again(self):
+        def scripted(method, url, body=None, timeout=None):
+            if method == "GET":
+                return {"currentStep": "docUpload", "created": int(time.time() * 1000)}, 200
+            raise AssertionError("no step should be submitted")
+
+        verifier = self._verifier(scripted)
+        payload, _ = verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"firstName": "A"}
+        )
+
+        self.assertEqual(payload["currentStep"], "docUpload")
 
 
 if __name__ == "__main__":

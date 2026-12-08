@@ -68,6 +68,14 @@ def _submission_message(result: dict, service: str) -> str:
         message = f"{service}: document submitted. Awaiting SheerID review; eligibility is not confirmed."
     else:
         message = f"✅ {service}: SheerID approved the verification."
+    if result.get("session_replaced"):
+        message += (
+            "\n\nNote: the link was no longer usable "
+            f"({result.get('session_note') or 'expired or closed verification'}), "
+            "so a new SheerID verification was started and used for this submission."
+        )
+    if result.get("verification_id"):
+        message += f"\nVerification ID: {result['verification_id']}"
     if result.get("redirect_url"):
         message += f"\nRedirect URL: {result['redirect_url']}"
     return message
@@ -111,6 +119,12 @@ def _step_failure_message(result: dict) -> str:
     ]
     if details.get("system_error_message"):
         lines.append(f"Details: {details['system_error_message']}")
+    if current == "error" or "invalidStep" in (details.get("error_ids") or []):
+        lines += [
+            "",
+            "SheerID has closed that verification, so the same link cannot be reused. "
+            "Open the offer page again to get a new verification link, then run the command with it.",
+        ]
     lines += [
         "",
         "No automatic retry was made.",
@@ -198,7 +212,7 @@ async def _handle_standard_verification(
             url,
             _history_status(result),
             str(result),
-            verification_id,
+            result.get("verification_id") or verification_id,
         )
 
         if result["success"]:

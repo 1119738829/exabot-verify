@@ -1,7 +1,9 @@
 """Base SheerID Verifier - Shared logic for all verification modules."""
+import copy
 import json
 import logging
 import random
+import time
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import httpx
@@ -60,6 +62,11 @@ class BaseSheerIDVerifier:
     # for document review.
     MAX_UPLOAD_BYTES = 10_000_000
     SUPPORTED_UPLOAD_MIME_TYPES = ("image/png", "image/jpeg", "application/pdf")
+    # A verificationId is short-lived: SheerID's docs say a verification must
+    # be submitted "any time before the verification expires". A link handed to
+    # the bot can be hours old and already closed, so anything older than this
+    # is not reused.
+    MAX_VERIFICATION_AGE_SECONDS = 30 * 60
 
     def __init__(
         self,
@@ -71,6 +78,10 @@ class BaseSheerIDVerifier:
         captcha_solver: Optional[CaptchaSolver] = None,
     ):
         self.verification_id = verification_id
+        # Set when a dead/expired verification is replaced by a fresh one, so
+        # the handler can store and show the new id instead of the old link.
+        self.previous_verification_id: Optional[str] = None
+        self.session_replacement_reason: Optional[str] = None
         self.program_id = program_id
         self.base_url = base_url
         self.my_sheerid_url = my_sheerid_url
@@ -494,31 +505,225 @@ class BaseSheerIDVerifier:
         self._require_step_success("Email loop skip", data, status)
         return data
 
-    def _advance_to_document_upload(
-        self, current_step: Optional[str], error_ids: Optional[Sequence[str]] = None
-    ) -> str:
-        """Return the step to use for the upload, refusing an invalid one.
+    # ------------------------------------------------------------------
+    # Verification session: real step, age and replacement
+    # ------------------------------------------------------------------
 
-        Sending ``docUpload`` while the verification sits on another step (for
-        example ``emailLoop``) is a bad request, so the step is checked first
-        and the email loop is cancelled through its documented endpoint.
+    def _verification_state(self) -> Tuple[Optional[Dict], Optional[int]]:
+        """Ask SheerID for the verification's current state before acting on it.
+
+        A step is only ever sent after this read, so the flow follows the step
+        SheerID actually reports instead of assuming the one in the link.
         """
-        if current_step == "emailLoop":
-            data = self._cancel_email_loop()
-            current_step = data.get("currentStep") or "docUpload"
-            logger.info("Email loop skipped; verification is at %s", current_step)
-        if not current_step:
-            return "docUpload"
-        if current_step not in ("docUpload", "pending", "success"):
-            reported_errors = ", ".join(error_ids or []) or "none"
-            raise SheerIDStepError(
-                f"Document upload was not attempted: SheerID is at "
-                f"'{current_step}', not 'docUpload' (errorIds: {reported_errors})",
-                step="Document upload",
-                error_ids=error_ids,
-                current_step=current_step,
+        report("Checking the verification's current step with SheerID.")
+        data, status = self._request(
+            "GET",
+            f"{self.my_sheerid_url}/rest/v2/verification/{self.verification_id}",
+        )
+        if status == 200 and isinstance(data, dict):
+            logger.info(
+                "SheerID reports currentStep=%s (verification %s)",
+                data.get("currentStep"),
+                self.verification_id,
             )
-        return current_step
+            return data, status
+        logger.warning(
+            "Status read for verification %s returned HTTP %s: %s",
+            self.verification_id,
+            status,
+            self._body_excerpt(data, 200),
+        )
+        return None, status
+
+    @staticmethod
+    def _verification_age_seconds(state: Optional[Dict]) -> Optional[float]:
+        """Return how long ago SheerID created this verification, in seconds."""
+        if not isinstance(state, dict):
+            return None
+        created = state.get("created")
+        if not isinstance(created, (int, float)) or created <= 0:
+            return None
+        seconds = created / 1000.0 if created > 1e11 else float(created)
+        return max(0.0, time.time() - seconds)
+
+    def _unusable_session_reason(
+        self, state: Optional[Dict], status: Optional[int]
+    ) -> Optional[Tuple[str, str]]:
+        """Explain why an existing verification cannot be continued.
+
+        ``None`` means the verification is usable. A missing verification
+        (404), one SheerID closed with ``currentStep: error``, or one whose
+        ``created`` timestamp is older than ``MAX_VERIFICATION_AGE_SECONDS`` is
+        replaced by a fresh verification instead of being reused.
+        """
+        if state is None:
+            if status == 404:
+                return (
+                    "missing",
+                    "SheerID no longer recognises this verification (expired or unknown link)",
+                )
+            return None
+        step = state.get("currentStep")
+        if step == "error":
+            detail = (
+                state.get("systemErrorMessage")
+                or ", ".join(self._error_ids(state))
+                or "no reason given"
+            )
+            return (
+                "error",
+                f"SheerID closed this verification after an earlier failure ({detail})",
+            )
+        age = self._verification_age_seconds(state)
+        if age is not None and age > self.MAX_VERIFICATION_AGE_SECONDS:
+            return (
+                "stale",
+                f"the verification was created {int(age // 60)} minutes ago and its session has expired",
+            )
+        return None
+
+    def _start_fresh_verification(
+        self, collect_step: str, body: Dict, reason: str
+    ) -> Tuple[Dict, int]:
+        """Start a new verification through the documented program endpoint.
+
+        ``POST /verification/program/{programId}/step/{collectStep}`` starts a
+        verification and submits the personal info in one request (SheerID
+        documents it as equivalent to creating a verification and then
+        submitting that step), so a dead or reused link does not end the whole
+        attempt with ``invalidStep``.
+        """
+        if not self.program_id:
+            raise SheerIDStepError(
+                f"The verification cannot be continued ({reason}) and no program id is configured to start a new one",
+                step="Start verification",
+                current_step="error",
+            )
+        old_id = self.verification_id
+        report(
+            "The SheerID link cannot be continued "
+            f"({reason}); starting a new verification for the same program."
+        )
+        fresh_body = copy.deepcopy(body)
+        metadata = fresh_body.get("metadata")
+        if isinstance(metadata, dict):
+            metadata.pop("verificationId", None)
+            referer = metadata.get("refererUrl")
+            if isinstance(referer, str) and "verificationId=" in referer:
+                metadata["refererUrl"] = f"{self.base_url}/verify/{self.program_id}/"
+        url = (
+            f"{self.base_url}/rest/v2/verification/program/{self.program_id}"
+            f"/step/{collect_step}"
+        )
+        payload, status = self._request("POST", url, fresh_body)
+        self._require_step_success("Starting a new verification", payload, status)
+        new_id = payload.get("verificationId") if isinstance(payload, dict) else None
+        if not new_id:
+            raise self._step_error(
+                "Starting a new verification",
+                payload,
+                status,
+                reason="SheerID did not return a verificationId",
+            )
+        self.previous_verification_id = old_id
+        self.verification_id = new_id
+        self.session_replacement_reason = reason
+        logger.info(
+            "Replaced verification %s with a fresh verification %s (%s)",
+            old_id,
+            new_id,
+            reason,
+        )
+        return payload, status
+
+    def submit_collect_step(self, collect_step: str, body: Dict) -> Tuple[Dict, int]:
+        """Submit the personal-info step only to a verification that wants it.
+
+        The current step is read from SheerID first. A verification that is
+        already past the info step is returned as-is, a dead or expired one is
+        replaced by a fresh verification, and a step SheerID is not expecting is
+        refused with its real reason instead of being posted blindly.
+        """
+        state, status = self._verification_state()
+        current = state.get("currentStep") if isinstance(state, dict) else None
+        if current in ("docUpload", "pending", "success", "emailLoop", "sso"):
+            logger.info(
+                "Skipping '%s': SheerID is already at '%s'", collect_step, current
+            )
+            return state, status
+        problem = self._unusable_session_reason(state, status)
+        if problem:
+            return self._start_fresh_verification(collect_step, body, problem[1])
+        if current and current != collect_step:
+            raise SheerIDStepError(
+                f"Not submitting '{collect_step}': SheerID expects '{current}' first",
+                step="Collect personal info",
+                http_status=status,
+                error_ids=self._error_ids(state),
+                current_step=current,
+            )
+        if current == collect_step and self._error_ids(state):
+            raise self._step_error(
+                "Collect personal info",
+                state,
+                status,
+                reason="SheerID still reports an error on this step",
+            )
+        payload, status = self._request("POST", self._step_url(collect_step), body)
+        self._require_step_success(f"Step '{collect_step}'", payload, status)
+        return payload, status
+
+    def _advance_to_document_upload(
+        self, current_step: Optional[str] = None, error_ids: Optional[Sequence[str]] = None
+    ) -> str:
+        """Return the step to use for the upload, based on SheerID's real state.
+
+        The step is read again from SheerID rather than trusted from an earlier
+        response, then the loops that come before ``docUpload`` are skipped
+        through their documented endpoints.
+        """
+        state, status = self._verification_state()
+        if state is None:
+            raise SheerIDStepError(
+                "Document upload was not attempted: the verification state could not be read "
+                f"(HTTP {status})",
+                step="Document upload",
+                http_status=status,
+                error_ids=error_ids,
+            )
+        if state.get("currentStep") == "error" or self._error_ids(state):
+            raise self._step_error(
+                "Document upload",
+                state,
+                status,
+                reason="SheerID reports an error before the upload",
+            )
+        current_step = state.get("currentStep")
+        for _ in range(3):
+            if current_step == "emailLoop":
+                data = self._cancel_email_loop()
+                current_step = data.get("currentStep") or current_step
+                logger.info("Email loop skipped; verification is at %s", current_step)
+                continue
+            if current_step == "sso":
+                report("Asking SheerID to skip the SSO step.")
+                data, sso_status = self._request("DELETE", self._step_url("sso"))
+                self._require_step_success("SSO skip", data, sso_status)
+                current_step = data.get("currentStep") or current_step
+                logger.info("SSO skipped; verification is at %s", current_step)
+                continue
+            break
+        if current_step in ("docUpload", "pending", "success"):
+            return current_step
+        raise SheerIDStepError(
+            f"Document upload was not attempted: SheerID is at "
+            f"'{current_step}', not 'docUpload' "
+            f"(errorIds: {', '.join(error_ids or []) or 'none'})",
+            step="Document upload",
+            http_status=status,
+            error_ids=error_ids,
+            current_step=current_step,
+        )
 
     def describe_captcha_state(self) -> Dict:
         """Return a secret-free snapshot of the CAPTCHA state for logging."""
@@ -705,6 +910,9 @@ class BaseSheerIDVerifier:
             "pending": pending,
             "message": "Document submitted, awaiting review" if pending else "Verification approved",
             "verification_id": self.verification_id,
+            "previous_verification_id": self.previous_verification_id,
+            "session_replaced": bool(self.previous_verification_id),
+            "session_note": self.session_replacement_reason,
             "redirect_url": data.get("redirectUrl"),
             "status": data,
         }
@@ -776,6 +984,9 @@ class BaseSheerIDVerifier:
             "success": False,
             "message": message,
             "verification_id": self.verification_id,
+            "previous_verification_id": self.previous_verification_id,
+            "session_replaced": bool(self.previous_verification_id),
+            "session_note": self.session_replacement_reason,
             "captcha_state": self.describe_captcha_state(),
             "captcha_rejected": captcha_rejected,
             "rejection_details": self._rejection_details if captcha_rejected else {},

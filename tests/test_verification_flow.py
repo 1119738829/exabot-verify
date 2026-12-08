@@ -32,9 +32,14 @@ class VerificationFlowTests(unittest.TestCase):
         verifier.captcha_solver = solver
         requests = []
 
+        state = {"step": "collectStudentPersonalInfo"}
+
         def fake_request(method, url, body=None, timeout=None):
             requests.append({"method": method, "url": url, "body": body})
+            if method == "GET":
+                return {"currentStep": state["step"]}, 200
             if url.endswith("/step/collectStudentPersonalInfo"):
+                state["step"] = "docUpload"
                 return {"currentStep": "docUpload"}, 200
             if url.endswith("/step/docUpload"):
                 return {
@@ -69,27 +74,42 @@ class VerificationFlowTests(unittest.TestCase):
         self.assertTrue(result["pending"])
         # no manual token -> the configured solver is used automatically
         self.assertEqual(solver.calls, 1)
-        # The token is a top-level body field and must not be nested in metadata.
-        self.assertEqual(requests[0]["body"]["captchaToken"], "solved-token")
-        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
+        # The step is confirmed with a status read before anything is submitted.
+        self.assertEqual(requests[0]["method"], "GET")
 
-        step2 = requests[0]
-        self.assertIn("/step/collectStudentPersonalInfo", step2["url"])
+        # The token is a top-level body field and must not be nested in metadata.
+        step2 = next(
+            request
+            for request in requests
+            if request["url"].endswith("/step/collectStudentPersonalInfo")
+        )
+        self.assertEqual(step2["body"]["captchaToken"], "solved-token")
+        self.assertNotIn("captchaToken", step2["body"]["metadata"])
         referer = step2["body"]["metadata"]["refererUrl"]
         self.assertIn(platforms.get_program_id("spotify"), referer)
 
     def test_manual_captcha_token_is_injected(self):
         result, requests, solver = self._run_flow(captcha_token="manual-token")
         self.assertTrue(result["success"])
-        self.assertEqual(requests[0]["body"]["captchaToken"], "manual-token")
-        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
+        step2 = next(
+            request
+            for request in requests
+            if request["url"].endswith("/step/collectStudentPersonalInfo")
+        )
+        self.assertEqual(step2["body"]["captchaToken"], "manual-token")
+        self.assertNotIn("captchaToken", step2["body"]["metadata"])
         self.assertEqual(solver.calls, 0)
 
     def test_captcha_is_solved_automatically_when_missing(self):
         result, requests, solver = self._run_flow()
         self.assertTrue(result["success"])
-        self.assertEqual(requests[0]["body"]["captchaToken"], "solved-token")
-        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
+        step2 = next(
+            request
+            for request in requests
+            if request["url"].endswith("/step/collectStudentPersonalInfo")
+        )
+        self.assertEqual(step2["body"]["captchaToken"], "solved-token")
+        self.assertNotIn("captchaToken", step2["body"]["metadata"])
         self.assertEqual(solver.calls, 1)
 
     def test_environment_override_is_used_in_the_referer_url(self):
@@ -100,7 +120,12 @@ class VerificationFlowTests(unittest.TestCase):
         os.environ[env_name] = "63fd266996552d469aea40e1"
         try:
             result, requests, solver = self._run_flow()
-            referer = requests[0]["body"]["metadata"]["refererUrl"]
+            step2 = next(
+                request
+                for request in requests
+                if request["url"].endswith("/step/collectStudentPersonalInfo")
+            )
+            referer = step2["body"]["metadata"]["refererUrl"]
             self.assertIn("63fd266996552d469aea40e1", referer)
         finally:
             if previous is None:
