@@ -5,7 +5,7 @@ import signal
 from functools import partial
 from typing import Optional
 
-from telegram.ext import Application, CommandHandler
+from telegram.ext import Application, CommandHandler, MessageHandler, PreCheckoutQueryHandler, filters
 
 from config import BOT_TOKEN
 from database_mysql import Database
@@ -42,6 +42,19 @@ from handlers.admin_commands import (
     resetprogram_command,
     health_command,
 )
+from handlers.payment_commands import (
+    buy_command,
+    orders_command,
+    precheckout_callback,
+    successful_payment_handler,
+    confirmorder_command,
+    cancelorder_command,
+    refundorder_command,
+    paystats_command,
+    setpackages_command,
+    resetpackages_command,
+)
+from utils import payments
 from utils import platforms
 from utils.captcha_solver import reset_solver_cache
 from utils.concurrency import start_load_monitoring, stop_load_monitoring
@@ -67,6 +80,56 @@ async def post_shutdown(application: Application) -> None:
 async def error_handler(update: object, context) -> None:
     """Global error handler."""
     logger.exception("Exception while handling an update: %s", context.error, exc_info=context.error)
+
+
+def register_handlers(application: Application, db: Database) -> None:
+    """Register every command and payment handler on the application."""
+    # User commands (pass db via partial)
+    application.add_handler(CommandHandler("start", partial(start_command, db=db)))
+    application.add_handler(CommandHandler("about", partial(about_command, db=db)))
+    application.add_handler(CommandHandler("help", partial(help_command, db=db)))
+    application.add_handler(CommandHandler("balance", partial(balance_command, db=db)))
+    application.add_handler(CommandHandler("qd", partial(checkin_command, db=db)))
+    application.add_handler(CommandHandler("invite", partial(invite_command, db=db)))
+    application.add_handler(CommandHandler("use", partial(use_command, db=db)))
+    application.add_handler(CommandHandler("history", partial(history_command, db=db)))
+    application.add_handler(CommandHandler("buy", partial(buy_command, db=db)))
+    application.add_handler(CommandHandler("orders", partial(orders_command, db=db)))
+
+    # Verification commands
+    application.add_handler(CommandHandler("verify", partial(verify_command, db=db)))
+    application.add_handler(CommandHandler("verify2", partial(verify2_command, db=db)))
+    application.add_handler(CommandHandler("verify3", partial(verify3_command, db=db)))
+    application.add_handler(CommandHandler("verify4", partial(verify4_command, db=db)))
+    application.add_handler(CommandHandler("verify5", partial(verify5_command, db=db)))
+    application.add_handler(CommandHandler("verify6", partial(verify6_command, db=db)))
+    application.add_handler(CommandHandler("getV4Code", partial(getV4Code_command, db=db)))
+    application.add_handler(CommandHandler("check", partial(check_command, db=db)))
+
+    # Admin commands
+    application.add_handler(CommandHandler("addbalance", partial(addbalance_command, db=db)))
+    application.add_handler(CommandHandler("block", partial(block_command, db=db)))
+    application.add_handler(CommandHandler("white", partial(white_command, db=db)))
+    application.add_handler(CommandHandler("blacklist", partial(blacklist_command, db=db)))
+    application.add_handler(CommandHandler("genkey", partial(genkey_command, db=db)))
+    application.add_handler(CommandHandler("listkeys", partial(listkeys_command, db=db)))
+    application.add_handler(CommandHandler("broadcast", partial(broadcast_command, db=db)))
+    application.add_handler(CommandHandler("programs", partial(programs_command, db=db)))
+    application.add_handler(CommandHandler("health", partial(health_command, db=db)))
+    application.add_handler(CommandHandler("setprogram", partial(setprogram_command, db=db)))
+    application.add_handler(CommandHandler("resetprogram", partial(resetprogram_command, db=db)))
+
+    # Payment process (buying credits)
+    application.add_handler(CommandHandler("confirmorder", partial(confirmorder_command, db=db)))
+    application.add_handler(CommandHandler("cancelorder", partial(cancelorder_command, db=db)))
+    application.add_handler(CommandHandler("refundorder", partial(refundorder_command, db=db)))
+    application.add_handler(CommandHandler("paystats", partial(paystats_command, db=db)))
+    application.add_handler(CommandHandler("setpackages", partial(setpackages_command, db=db)))
+    application.add_handler(CommandHandler("resetpackages", partial(resetpackages_command, db=db)))
+    application.add_handler(PreCheckoutQueryHandler(partial(precheckout_callback, db=db)))
+    application.add_handler(
+        MessageHandler(filters.SUCCESSFUL_PAYMENT, partial(successful_payment_handler, db=db))
+    )
 
 
 async def _async_main() -> None:
@@ -127,6 +190,32 @@ async def _async_main() -> None:
                     " and ".join(missing),
                 )
 
+        # Report the payment process state (provider tokens are never logged)
+        payment_status = payments.describe_payment_status(db)
+        if payment_status["ready"]:
+            logger.info(
+                "Payment process ready: provider=%s, charge currency=%s, %s package(s) [%s]",
+                payment_status["provider"],
+                payment_status["charge_currency"],
+                len(payment_status["packages"]),
+                payment_status["packages_source"],
+            )
+        else:
+            logger.warning(
+                "Payment process is not ready (provider=%s, token set=%s); "
+                "users cannot buy credits until it is configured",
+                payment_status["provider"],
+                payment_status["token_set"],
+            )
+        if payment_status["provider"] == payments.PROVIDER_STARS:
+            logger.info(
+                "Telegram Stars is active: invoices use currency=%s and need no "
+                "provider token (%s Stars per %s, refunds go through refundStarPayment)",
+                payment_status["charge_currency"],
+                payment_status["stars"]["per_usd"],
+                payment_status["currency"],
+            )
+
         application = (
             Application.builder()
             .token(BOT_TOKEN)
@@ -136,38 +225,7 @@ async def _async_main() -> None:
             .build()
         )
 
-        # Register user commands (pass db via partial)
-        application.add_handler(CommandHandler("start", partial(start_command, db=db)))
-        application.add_handler(CommandHandler("about", partial(about_command, db=db)))
-        application.add_handler(CommandHandler("help", partial(help_command, db=db)))
-        application.add_handler(CommandHandler("balance", partial(balance_command, db=db)))
-        application.add_handler(CommandHandler("qd", partial(checkin_command, db=db)))
-        application.add_handler(CommandHandler("invite", partial(invite_command, db=db)))
-        application.add_handler(CommandHandler("use", partial(use_command, db=db)))
-        application.add_handler(CommandHandler("history", partial(history_command, db=db)))
-
-        # Register verification commands
-        application.add_handler(CommandHandler("verify", partial(verify_command, db=db)))
-        application.add_handler(CommandHandler("verify2", partial(verify2_command, db=db)))
-        application.add_handler(CommandHandler("verify3", partial(verify3_command, db=db)))
-        application.add_handler(CommandHandler("verify4", partial(verify4_command, db=db)))
-        application.add_handler(CommandHandler("verify5", partial(verify5_command, db=db)))
-        application.add_handler(CommandHandler("verify6", partial(verify6_command, db=db)))
-        application.add_handler(CommandHandler("getV4Code", partial(getV4Code_command, db=db)))
-        application.add_handler(CommandHandler("check", partial(check_command, db=db)))
-
-        # Register admin commands
-        application.add_handler(CommandHandler("addbalance", partial(addbalance_command, db=db)))
-        application.add_handler(CommandHandler("block", partial(block_command, db=db)))
-        application.add_handler(CommandHandler("white", partial(white_command, db=db)))
-        application.add_handler(CommandHandler("blacklist", partial(blacklist_command, db=db)))
-        application.add_handler(CommandHandler("genkey", partial(genkey_command, db=db)))
-        application.add_handler(CommandHandler("listkeys", partial(listkeys_command, db=db)))
-        application.add_handler(CommandHandler("broadcast", partial(broadcast_command, db=db)))
-        application.add_handler(CommandHandler("programs", partial(programs_command, db=db)))
-        application.add_handler(CommandHandler("health", partial(health_command, db=db)))
-        application.add_handler(CommandHandler("setprogram", partial(setprogram_command, db=db)))
-        application.add_handler(CommandHandler("resetprogram", partial(resetprogram_command, db=db)))
+        register_handlers(application, db)
 
         # Register error handler
         application.add_error_handler(error_handler)

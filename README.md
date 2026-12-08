@@ -36,7 +36,8 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 
 - 🚀 **Automated Flow**: One-click information generation, document creation, and verification submission
 - 🎨 **Smart Generation**: Automatically generates student/teacher ID card PNG images
-- 💰 **Credit System**: Check-in, invite, and card key redemption for earning credits
+- 💰 **Credit System**: Check-in, invite, card key redemption and paid credit packages for earning credits
+- 💳 **Payment Process**: Buy credit packages with **Telegram Stars (XTR, no provider token)**, Telegram Payments or manual transfers (`/buy`), with idempotent order settlement and Stars refunds
 - 🔐 **Secure & Reliable**: MySQL database with environment variable configuration
 - ⚡ **Concurrency Control**: Smart management of concurrent requests for stability
 - 👥 **Management Features**: Complete user management and credit management system
@@ -58,6 +59,49 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - Added context manager support for all verifier classes
 - Enhanced security with sensitive data masking in logs
 - Project renamed from tgbot-verify to ExaBot-verify
+
+### ⭐ What's New in v2.3.0 (Telegram Stars)
+
+- **Telegram Stars (XTR) payments** - `/buy` sends a Stars invoice with
+  `currency="XTR"` and **no provider token** (`PAYMENT_PROVIDER=stars`); the digital
+  goods rules of Telegram are respected because the goods are sold for Stars
+- **Full pre-checkout validation** for both Stars and fiat invoices (order exists,
+  belongs to the payer, still pending, provider is an invoice provider, currency `XTR`
+  for Stars, amount matches)
+- **Settlement exactly once** - the Stars `telegram_payment_charge_id` is stored on the
+  order and the `pending -> paid` transition still runs in one transaction, so a
+  repeated `successful_payment` grants nothing twice
+- **Real Stars refunds** - `/refundorder` claws the credits back and calls
+  `refundStarPayment`; `/refundorder <order_id> stars` retries a failed Stars refund
+  without touching the credits again (new `payment_orders.refunded_at` column with an
+  automatic migration)
+- **Stars prices per package** - optional `"stars"` in `PAYMENT_PACKAGES` /
+  `/setpackages`, otherwise derived from the fiat price with `PAYMENT_STARS_PER_USD`
+- **Admin visibility** - `/paystats` and `/health` report the provider, charge
+  currency, Stars readiness and a per-provider/currency order breakdown; `/orders`
+  shows the provider and whether the Stars were refunded on Telegram
+- **Manual and fiat Telegram Payments keep working unchanged**
+- **New mocked test suite** - `tests/test_stars_payments.py` (101 tests: invoice
+  payloads, pre-checkout rules, idempotent settlement, Stars refunds, admin alerts,
+  admin commands, the `payment_orders` layer, the new column migration and the
+  pre-flight script), 373 tests in total
+
+### 💳 What's New in v2.2.0 (payment process)
+
+- **Buy credits** - `/buy` lists credit packages and starts a payment; `/orders` tracks them
+- **Two providers** - Telegram Payments (invoices + `pre_checkout_query` validation) or
+  manual bank/crypto transfers that the admin settles with `/confirmorder`
+- **Idempotent settlement** - the `pending -> paid` transition and the credit grant run in
+  one database transaction, so a retried callback or a duplicate confirmation can never
+  grant credits twice
+- **Safe refunds** - `/refundorder` claws the credits back only when the user still has
+  them (never pushes a balance below zero)
+- **Live package management** - `/setpackages <json>` / `/resetpackages` (stored in the
+  database, active immediately) plus `PAYMENT_PACKAGES` in `.env`
+- **Health integration** - `/health` and `/paystats` report the payment provider,
+  package source and order totals (provider tokens are never logged or shown)
+- **93 new tests** - package parsing/resolution, order lifecycle SQL logic, all payment
+  handlers and the bot handler wiring
 
 ### 🚀 What's New in v2.1.0 (platform control & CAPTCHA automation)
 
@@ -169,6 +213,56 @@ python scripts/capsolver_smoke_test.py --platform one
 The script masks the API key, prints the detected task type and exits with
 `0` (solved), `1` (failed) or `2` (not configured).
 
+#### Payment tests: what is mocked and what needs real Telegram
+
+The payment suite (`test_payments.py`, `test_payment_database.py`,
+`test_payment_commands.py`, `test_stars_payments.py`, `test_bot_registration.py`)
+never talks to Telegram, and that is deliberate - a payment test must not move real
+money:
+
+| Kind | What it verifies | Needs real Telegram / money |
+|------|------------------|-----------------------------|
+| Mocked unit tests | package parsing and Stars price derivation, invoice
+payloads (currency `XTR`, **no provider token**, integer Star amounts), every
+pre-checkout refusal path, settlement exactly once, Stars refund calls
+(`refundStarPayment` is a fake bot method here), admin commands, `/health` and
+`/paystats` output, the SQL/transaction logic of `payment_orders` with scripted
+cursors | no |
+| Handler wiring (`test_bot_registration.py`) | that the `pre_checkout_query` and
+`successful_payment` handlers and every payment command are registered on a real
+`python-telegram-bot` `Application` | no (no network) |
+| **Real Telegram verification - not covered by the suite** | an actual Stars
+invoice dialog, a real `pre_checkout_query` / `successful_payment` round trip, a real
+`refundStarPayment` call and the final Stars/currency prices | **yes** - real bot,
+real Telegram account, real Stars balance |
+
+Before you start the bot with `PAYMENT_PROVIDER=stars`, the bundled pre-flight check
+prints the resolved provider, the packages with both prices and the exact invoice
+payload (it never calls Telegram):
+
+```bash
+# whole catalogue
+python scripts/stars_smoke_test.py
+
+# a single package
+python scripts/stars_smoke_test.py --package starter
+```
+
+Exit codes: `0` = configuration looks usable, `1` = Stars is selected but something is
+missing, `2` = Stars is not the active provider.
+
+So before going live you have to verify by hand (a Stars payment cannot be simulated
+outside Telegram):
+
+1. `/buy <package>` with `PAYMENT_PROVIDER=stars` shows the Stars invoice dialog and
+   the number of Stars matches `PAYMENT_PACKAGES`
+2. Confirming the payment adds the credits exactly once and `/orders` shows the order
+   as `paid` with its Telegram charge id
+3. `/refundorder <order_id>` returns the Stars to your test account and removes the
+   credits (the order then shows it was refunded on Telegram)
+4. Sending `/buy` twice and paying twice creates two separate orders - never a double
+   credit on one order
+
 ---
 
 ## 🐳 Docker Deployment
@@ -206,6 +300,9 @@ docker run -d --name exabot-verify --env-file .env -v $(pwd)/logs:/app/logs exab
 /qd                 # Daily check-in (+1 credit)
 /invite             # Generate invite link (+2 credits per person)
 /use <card key>     # Redeem a card key for credits
+/buy [package]      # List credit packages / buy one (Telegram Stars or the
+                    # configured provider)
+/orders             # Show your payment orders
 /verify <url>       # Gemini One Pro verification
 /verify2 <url>      # ChatGPT Teacher K12 verification
 /verify3 <url>      # Spotify Student verification
@@ -232,6 +329,13 @@ docker run -d --name exabot-verify --env-file .env -v $(pwd)/logs:/app/logs exab
 /health                                      # Database, CAPTCHA and concurrency health
 /setprogram <platform> <program_id>          # Update a platform program ID (no restart)
 /resetprogram <platform>                     # Remove a program ID override
+/confirmorder <order_id> [reference]         # Confirm a manual payment (adds credits)
+/cancelorder <order_id>                      # Cancel a pending payment order
+/refundorder <order_id> [stars]              # Refund a paid order (claws credits back,
+                                             # Stars refunds go through Telegram)
+/paystats                                    # Payment provider status + order totals
+/setpackages <json>                          # Update the credit packages (no restart)
+/resetpackages                               # Restore the default credit packages
 ```
 
 ### Program IDs (per platform)
@@ -256,6 +360,105 @@ Invalid values (anything other than 24 hexadecimal characters) are rejected and 
 default is used instead, so a typo can never break a verification flow.
 Use `/programs` to check the active ID and its source for every platform.
 
+### 💳 Payment process (buying credits)
+
+Users can buy credit packages in addition to the free credits (check-in, invites,
+card keys):
+
+1. `/buy` shows the packages, `/buy <package_id>` starts the payment
+2. The bot creates a **pending order** (`PAY-XXXXXXXXXX`) in the database
+3. The user pays - with **Telegram Stars**, with Telegram Payments (invoice inside
+   the bot) or with a manual bank/crypto transfer
+4. The order is settled and the credits are added to the balance
+
+**Providers** (set `PAYMENT_PROVIDER` in `.env`):
+
+| Provider | Flow | Settlement |
+|----------|------|------------|
+| `stars` | Telegram **Stars** invoice (currency `XTR`, **no provider token**, nothing to configure in @BotFather) | automatic - the `pre_checkout_query` is validated (order exists, belongs to the user, currency `XTR`, Stars amount matches) and the credits are granted from `successful_payment` |
+| `telegram` | Telegram Payments invoice (`TELEGRAM_PAYMENT_TOKEN` from @BotFather) | automatic - same validation, fiat currency |
+| `manual` (default) | the bot shows `PAYMENT_INSTRUCTIONS` (bank account / crypto wallet) together with the order id | the admin runs `/confirmorder <order_id> [reference]` |
+| `disabled` | `/buy` reports that purchasing is off | - |
+
+> **⚖️ Compliance**: Telegram's rules require **digital goods and services to be sold
+> for Telegram Stars**. Credits are digital goods, so `PAYMENT_PROVIDER=stars` is the
+> only provider that is fully compliant *inside* Telegram. `PAYMENT_PROVIDER=manual`
+> is meant for money that the admin collects **outside** the bot (bank transfer,
+> crypto) - that flow is between you and your users. Do not sell credits for fiat
+> currency inside Telegram with the `telegram` provider.
+> Star prices must be positive integers (`XTR` has no decimals), which the package
+> validation enforces.
+
+### ⭐ Telegram Stars (XTR)
+
+`PAYMENT_PROVIDER=stars` is the recommended setting for a credits bot. Nothing has to
+be created in @BotFather - every bot can charge Stars - and no provider token is
+involved.
+
+```env
+PAYMENT_PROVIDER=stars
+PAYMENT_STARS_PER_USD=50     # used for packages without an explicit "stars" price
+```
+
+How it works end to end:
+
+1. `/buy <package>` creates a pending order with `provider='stars'`, `currency='XTR'`
+   and `amount` = the number of Stars
+2. The bot sends the invoice with `currency="XTR"`, **no provider token**
+   (`provider_token=""`, the documented value for Stars) and integer Star prices
+3. Telegram shows the Stars confirmation dialog and sends `pre_checkout_query`:
+   the order must exist, belong to the payer, still be `pending`, use the `stars`
+   provider, be charged in `XTR` and match the stored amount - otherwise it is
+   refused with a readable error and no money moves
+4. After the user confirms, Telegram sends `successful_payment`. The handler stores
+   `telegram_payment_charge_id` as the order reference and runs the same
+   `pending -> paid` transaction that grants the credits, so a duplicated update can
+   never grant the credits twice
+5. `/refundorder <order_id>` claws the credits back **and** calls
+   `refundStarPayment`, so the Stars really return to the user. If that call fails
+   (network problem, a Stars refund Telegram refuses, an older python-telegram-bot
+   without `refundStarPayment`, …) the order stays refunded but the reply tells you to
+   retry with `/refundorder <order_id> stars` - that path never touches the credits
+   again and only repeats the Telegram refund
+
+Fiat prices and Stars prices live side by side in the package list, so switching the
+provider does not change your catalogue. Packages without an explicit `stars` value
+get one derived from the fiat price (`PAYMENT_STARS_PER_USD`), and the default
+packages ship with fixed Stars prices (50 / 125 / 250).
+
+**Credit packages** are resolved in this order:
+
+1. **Runtime override** - `/setpackages <json>` (stored in the database, active immediately)
+2. **Environment variable** - `PAYMENT_PACKAGES` in `.env`
+3. **Default** - three built-in packages (starter / basic / pro)
+
+```env
+PAYMENT_PACKAGES=[{"id": "starter", "name": "Starter pack", "credits": 5, "price": 100, "stars": 50}, {"id": "basic", "name": "Basic pack", "credits": 15, "price": 250, "stars": 125}, {"id": "pro", "name": "Pro pack", "credits": 40, "price": 500, "stars": 250}]
+```
+
+`price` is an integer in the minor unit of `PAYMENT_CURRENCY` (100 = 1.00), exactly
+like the Telegram Payments API expects; `stars` is the optional Telegram Stars price
+(an integer number of Stars). Invalid entries are dropped, so one typo can never break
+the payment flow.
+
+**Money safety rules** (all covered by tests):
+
+- Settling an order and granting its credits happens in **one transaction** - a
+  retried provider callback or a duplicate `/confirmorder` can never grant the
+  credits twice (the second attempt reports "already paid")
+- A paid order can only be settled while it is `pending`; cancelled/refused orders
+  can never be settled afterwards
+- `/refundorder` removes the granted credits only when the user still has them, so a
+  refund never pushes a balance below zero
+- Provider tokens are secrets: they are never logged, never stored in the database
+  and never shown in bot replies (`/paystats` only reports `set`/`missing`)
+- Telegram Stars orders are settled **only** by Telegram: `/confirmorder` warns before
+  it touches a Stars order (it stays available as a recovery path when the automatic
+  settlement failed) and the Stars money is only refunded through `refundStarPayment`
+
+Use `/orders` (user) and `/paystats` (admin) to follow the order states:
+`pending → paid` or `pending → cancelled`, and `paid → refunded`.
+
 ### Usage Flow
 
 1. Visit the corresponding service's verification page and start the verification process
@@ -279,6 +482,7 @@ ExaBot-verify/
 ├── handlers/               # Command handlers
 │   ├── user_commands.py
 │   ├── admin_commands.py
+│   ├── payment_commands.py # Payment process (buy, orders, settlement)
 │   └── verify_commands.py
 ├── one/                    # Gemini One Pro module
 ├── k12/                    # ChatGPT K12 module
@@ -287,7 +491,8 @@ ExaBot-verify/
 ├── Boltnew/                # Bolt.new module
 ├── military/               # ChatGPT Military module
 ├── scripts/                # Manual tooling (not used by the bot at runtime)
-│   └── capsolver_smoke_test.py  # real API smoke test (costs provider balance)
+│   ├── capsolver_smoke_test.py  # real API smoke test (costs provider balance)
+│   └── stars_smoke_test.py      # Telegram Stars pre-flight check (no API calls)
 ├── tests/                  # Test suite (unittest, no external services needed)
 └── utils/                  # Utility functions
     ├── messages.py
@@ -295,6 +500,7 @@ ExaBot-verify/
     ├── checks.py
     ├── platforms.py        # Platform registry (program IDs, CAPTCHA settings)
     ├── captcha_solver.py   # CapSolver / 2captcha / Anti-Captcha / CapMonster
+    ├── payments.py         # Payment process (packages, providers, pricing)
     └── sheerid_base.py     # Shared base class for all verifiers
 ```
 
@@ -335,6 +541,12 @@ ExaBot-verify/
 | `SHEERID_CAPTCHA_SITEKEY_<PLATFORM>` | ❌ | Per-platform site key override |
 | `VERIFY_MAX_CONCURRENCY` | ❌ | Global concurrency cap (default: auto from CPU/RAM) |
 | `VERIFY_CONCURRENCY_<TYPE>` | ❌ | Per verification type concurrency limit |
+| `PAYMENT_PROVIDER` | ❌ | `stars` (Telegram Stars, recommended), `telegram`, `manual` (default) or `disabled` |
+| `TELEGRAM_PAYMENT_TOKEN` | ❌ | Provider token from @BotFather (required for `telegram`, never for `stars`) |
+| `PAYMENT_CURRENCY` | ❌ | Fiat package currency (ISO 4217, default: `USD`); Stars always charge `XTR` |
+| `PAYMENT_STARS_PER_USD` | ❌ | Stars per 1 `PAYMENT_CURRENCY` for packages without an explicit `stars` price (default: `50`) |
+| `PAYMENT_INSTRUCTIONS` | ❌ | Payment details shown for the manual provider |
+| `PAYMENT_PACKAGES` | ❌ | JSON list of credit packages incl. optional `stars` prices (runtime `/setpackages` wins) |
 
 ### Updating programId
 

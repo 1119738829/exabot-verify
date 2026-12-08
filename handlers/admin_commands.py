@@ -9,6 +9,7 @@ from telegram.ext import ContextTypes
 
 from config import ADMIN_USER_ID
 from database_mysql import Database
+from utils import payments
 from utils import platforms
 from utils.checks import reject_group_command
 from utils.concurrency import get_concurrency_stats
@@ -65,6 +66,22 @@ async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db:
     )
 
     try:
+        payment_status = payments.describe_payment_status(db=db)
+        pending_orders = db.get_payment_stats().get(payments.STATUS_PENDING, {}).get("count", 0)
+        stars = payment_status["stars"]
+        payment_line = (
+            f"Payments: {payment_status['provider']} ({'ready' if payment_status['ready'] else 'not ready'}) | "
+            f"charge currency: {payment_status['charge_currency']} | "
+            f"packages: {len(payment_status['packages'])} [{payment_status['packages_source']}] | "
+            f"pending orders: {pending_orders}\n"
+            f"Telegram Stars: "
+            f"{'enabled' if stars['enabled'] else 'not active'} "
+            f"({stars['currency']}, no provider token required)"
+        )
+    except Exception as e:
+        payment_line = f"Payments: unavailable ({e})"
+
+    try:
         stats = get_concurrency_stats()
         concurrency_lines = [
             f"   {vtype}: {info['in_use']}/{info['limit']} in use"
@@ -78,6 +95,7 @@ async def health_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db:
         "🩺 Bot health\n\n"
         f"Database: {db_status}\n"
         f"CAPTCHA services: {captcha_status}\n"
+        f"{payment_line}\n"
         "Concurrency:\n"
         f"{concurrency_text}"
     )

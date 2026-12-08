@@ -86,6 +86,29 @@ SHEERID_CAPTCHA_PAGE_URL = _get_env_str(
 # Per-platform CAPTCHA overrides use the same suffix, e.g.
 #   SHEERID_CAPTCHA_SITEKEY_SPOTIFY=..., CAPTCHA_SERVICE_SPOTIFY=capsolver
 
+# Payment process configuration (buying credit packages).
+# Provider: "stars" (Telegram Stars, currency XTR - no provider token needed),
+# "telegram" (Telegram Payments with a provider token, fiat), "manual"
+# (bank/crypto transfer that the admin confirms with /confirmorder) or "disabled".
+# Telegram requires digital goods and services to be sold for Telegram Stars, so
+# "stars" is the recommended value for this bot.
+PAYMENT_PROVIDER = _get_env_str("PAYMENT_PROVIDER", "manual")
+# Provider token from @BotFather (Telegram Payments) - only required for
+# provider=telegram. Telegram Stars never uses it.
+# It is a secret: it is never logged and never shown in bot replies.
+TELEGRAM_PAYMENT_TOKEN = _get_env_str("TELEGRAM_PAYMENT_TOKEN", "")
+# Currency for credit packages (ISO 4217, e.g. USD, EUR) - ignored by Telegram
+# Stars, which always charges in XTR.
+PAYMENT_CURRENCY = _get_env_str("PAYMENT_CURRENCY", "USD")
+# How many Telegram Stars one unit of PAYMENT_CURRENCY is worth. It is used for
+# packages that do not define an explicit "stars" price (see PAYMENT_PACKAGES).
+PAYMENT_STARS_PER_USD = _get_env_int("PAYMENT_STARS_PER_USD", 50)
+# Optional JSON list of credit packages (see env.example). Can also be changed at
+# runtime with /setpackages - that override takes precedence.
+PAYMENT_PACKAGES = _get_env_str("PAYMENT_PACKAGES", "")
+# Payment details shown for the manual provider (bank account / crypto wallet)
+PAYMENT_INSTRUCTIONS = _get_env_str("PAYMENT_INSTRUCTIONS", "")
+
 # Database configuration
 MYSQL_HOST = _get_env_str("MYSQL_HOST", "localhost")
 MYSQL_PORT = _get_env_int("MYSQL_PORT", 3306)
