@@ -6,7 +6,7 @@ from typing import Callable, Optional
 
 import httpx
 from telegram import Update
-from telegram.error import TelegramError
+from telegram.error import RetryAfter, TelegramError
 from telegram.ext import ContextTypes
 
 from Boltnew.sheerid_verifier import SheerIDVerifier as BoltnewVerifier
@@ -35,10 +35,42 @@ async def _safe_edit_text(
     message, text: str, parse_mode: Optional[str] = None
 ) -> None:
     """Safely edit a status message so TelegramError does not trigger a false refund."""
-    try:
-        await message.edit_text(text, parse_mode=parse_mode)
-    except TelegramError:
-        pass
+    for attempt in (1, 2):
+        try:
+            await message.edit_text(text, parse_mode=parse_mode)
+            return
+        except RetryAfter as exc:
+            # Telegram asked for a pause; wait once, then give up quietly.
+            if attempt == 2:
+                return
+            await asyncio.sleep(min(float(getattr(exc, "retry_after", 2)), 5.0))
+        except TelegramError:
+            return
+
+
+def _status_editor(message, service_name: str, verification_id: str):
+    """Edit one status message in place: service, verification ID, live step."""
+    started = time.monotonic()
+
+    async def edit(stage: str) -> None:
+        elapsed = int(time.monotonic() - started)
+        await _safe_edit_text(
+            message,
+            f"🔄 {service_name}\n"
+            f"Verification ID: {verification_id}\n"
+            f"Step: {stage}\n"
+            f"Elapsed: {elapsed}s",
+        )
+
+    return edit
+
+
+def _short_reason(text: object, limit: int = 220) -> str:
+    """Return a one-line reason for the user, without a Python traceback."""
+    reason = " ".join(str(text).split())
+    if not reason:
+        return "no reason was returned"
+    return reason if len(reason) <= limit else reason[: limit - 1] + "…"
 
 
 def _queue_notice(manual_token) -> str:
@@ -50,10 +82,12 @@ def _queue_notice(manual_token) -> str:
     )
 
 
-async def _verify_with_progress(verifier, captcha_token, message):
+async def _verify_with_progress(
+    verifier, captcha_token, message, service_name: str = "Verification", verification_id: str = ""
+):
     return await run_with_progress(
         lambda: verifier.verify(captcha_token=captcha_token),
-        lambda stage: _safe_edit_text(message, stage),
+        _status_editor(message, service_name, verification_id or "unknown"),
     )
 
 
@@ -211,7 +245,7 @@ async def _handle_standard_verification(
         async with semaphore:
             with verifier_class(verification_id) as verifier:
                 result = await _verify_with_progress(
-                    verifier, captcha_token, processing_msg
+                    verifier, captcha_token, processing_msg, service_name, verification_id
                 )
 
         db.add_verification(
@@ -242,16 +276,20 @@ async def _handle_standard_verification(
             else:
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Verification failed: {error_msg}\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    f"❌ {service_name}: verification failed\n"
+                    f"Verification ID: {verification_id}\n"
+                    f"Reason: {_short_reason(error_msg)}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
                 )
     except Exception as e:
         logger.error("%s verification error: %s", service_name, e)
         db.add_balance(user_id, VERIFY_COST)
         await _safe_edit_text(
             processing_msg,
-            f"❌ An error occurred during processing: {str(e)}\n\n"
-            f"Refunded {VERIFY_COST} credit(s)",
+            f"❌ {service_name}: verification stopped before it finished\n"
+            f"Verification ID: {verification_id}\n"
+            f"Reason: {_short_reason(e)}\n\n"
+            f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
         )
 
 
@@ -332,7 +370,7 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         async with semaphore:
             with BoltnewVerifier(url, verification_id=verification_id) as verifier:
                 result = await _verify_with_progress(
-                    verifier, captcha_token, processing_msg
+                    verifier, captcha_token, processing_msg, "Bolt.new Teacher", verification_id or ""
                 )
 
         if not result.get("success"):
@@ -351,8 +389,10 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
             else:
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Document submission failed: {error_msg}\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    f"❌ Bolt.new Teacher: document submission failed\n"
+                    f"Verification ID: {verification_id or 'unknown'}\n"
+                    f"Reason: {_short_reason(error_msg)}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
                 )
             return
 
@@ -424,8 +464,10 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         db.add_balance(user_id, VERIFY_COST)
         await _safe_edit_text(
             processing_msg,
-            f"❌ An error occurred during processing: {str(e)}\n\n"
-            f"Refunded {VERIFY_COST} credit(s)",
+            f"❌ Bolt.new Teacher: verification stopped before it finished\n"
+            f"Verification ID: {verification_id or 'unknown'}\n"
+            f"Reason: {_short_reason(e)}\n\n"
+            f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
         )
 
 
@@ -536,7 +578,7 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         async with semaphore:
             with MilitaryVerifier(verification_id) as verifier:
                 result = await _verify_with_progress(
-                    verifier, captcha_token, processing_msg
+                    verifier, captcha_token, processing_msg, "ChatGPT Military", verification_id
                 )
 
         db.add_verification(
@@ -566,16 +608,20 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
             else:
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Verification failed: {error_msg}\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    f"❌ ChatGPT Military: verification failed\n"
+                    f"Verification ID: {verification_id}\n"
+                    f"Reason: {_short_reason(error_msg)}\n\n"
+                    f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
                 )
     except Exception as e:
         logger.error("Military verification error: %s", e)
         db.add_balance(user_id, VERIFY_COST)
         await _safe_edit_text(
             processing_msg,
-            f"❌ An error occurred during processing: {str(e)}\n\n"
-            f"Refunded {VERIFY_COST} credit(s)",
+            f"❌ ChatGPT Military: verification stopped before it finished\n"
+            f"Verification ID: {verification_id}\n"
+            f"Reason: {_short_reason(e)}\n\n"
+            f"Refunded {VERIFY_COST} credit(s); this does not refund any solver fee.",
         )
 
 

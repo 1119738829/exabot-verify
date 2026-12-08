@@ -420,7 +420,10 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
                 message = AsyncMock()
                 result = asyncio.run(_verify_with_progress(verifier, token, message))
                 edits = [call.args[0] for call in message.edit_text.await_args_list]
-                self.assertEqual(edits[-1], "Submitting information to SheerID; waiting for its response.")
+                self.assertIn(
+                    "Step: Submitting information to SheerID; waiting for its response.",
+                    edits[-1],
+                )
                 if token:
                     self.assertEqual(len(edits), 1)
                 else:

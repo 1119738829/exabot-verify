@@ -521,7 +521,7 @@ class BaseSheerIDVerifier:
         report("SheerID is waiting for an email code; cancelling that step.")
         data: object = {}
         status: Optional[int] = None
-        for attempt in (1, 2):
+        for attempt, wait in ((1, 0.5), (2, 1.0), (3, 1.5)):
             data, status = self._request("DELETE", self._step_url("emailLoop"))
             current = data.get("currentStep") if isinstance(data, dict) else None
             if self._step_succeeded(data, status) and current != "emailLoop":
@@ -547,8 +547,7 @@ class BaseSheerIDVerifier:
                     latest_step,
                 )
                 return latest
-            if attempt == 1:
-                time.sleep(1.0)
+            time.sleep(wait)
         raise self._step_error(
             "Email loop skip",
             data,
@@ -700,7 +699,12 @@ class BaseSheerIDVerifier:
         """
         state, status = self._verification_state()
         current = state.get("currentStep") if isinstance(state, dict) else None
-        if current in ("docUpload", "pending", "success", "emailLoop", "sso"):
+        if current == "emailLoop":
+            # A link that is already at the loop never reaches an upload step on
+            # its own, so the loop is cancelled here as well.
+            logger.info("SheerID is already at 'emailLoop'; cancelling it")
+            return self._skip_email_loop(), status
+        if current in ("docUpload", "pending", "success", "sso"):
             logger.info(
                 "Skipping '%s': SheerID is already at '%s'", collect_step, current
             )

@@ -7,6 +7,10 @@ from contextvars import ContextVar
 _sink = ContextVar("verification_progress_sink", default=None)
 logger = logging.getLogger(__name__)
 
+# A status message is edited in place. Telegram limits how often one message can
+# be edited, so the heartbeat speaks only when the screen has been quiet.
+HEARTBEAT_SECONDS = 20.0
+
 
 def report(stage: str) -> None:
     """Publish only fixed stage descriptions, never request or response data."""
@@ -15,27 +19,43 @@ def report(stage: str) -> None:
         sink(stage)
 
 
-async def run_with_progress(work, edit, heartbeat_seconds: float = 20.0):
+async def run_with_progress(work, edit, heartbeat_seconds: float = HEARTBEAT_SECONDS):
     """Run a blocking operation; serialize message edits on the owning event loop.
 
-    Stages published by the worker are shown as they happen. When SheerID is
-    slow, a heartbeat keeps the status message honest about the elapsed time
-    instead of leaving the last stage on screen indefinitely.
+    Stages published by the worker are shown as they happen, each one once. When
+    SheerID is slow, a heartbeat keeps the status message honest about the
+    elapsed time instead of leaving the last stage on screen indefinitely.
     """
     loop = asyncio.get_running_loop()
     stages = asyncio.Queue()
     started = time.monotonic()
+    last_shown_at = [started]
+    edit_failures = [0]
 
     async def display():
+        last_text = None
         while (stage := await stages.get()) is not None:
+            if stage == last_text:
+                continue
             try:
                 await edit(stage)
-            except Exception:
-                logger.warning("Verification progress edit failed")
+                last_text = stage
+            except Exception as exc:
+                # One warning is enough: a deleted message must not fill the log.
+                edit_failures[0] += 1
+                if edit_failures[0] == 1:
+                    logger.warning(
+                        "Verification progress edit failed (%s); later edits are silent",
+                        exc,
+                    )
+            finally:
+                last_shown_at[0] = time.monotonic()
 
     async def heartbeat():
         while True:
             await asyncio.sleep(heartbeat_seconds)
+            if time.monotonic() - last_shown_at[0] < heartbeat_seconds:
+                continue
             elapsed = int(time.monotonic() - started)
             stages.put_nowait(
                 f"Still working — {elapsed}s elapsed; SheerID has not sent the next result yet."
