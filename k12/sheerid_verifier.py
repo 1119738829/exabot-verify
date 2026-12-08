@@ -165,50 +165,25 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
             # Step 4: Upload documents and complete
             logger.info("Step 4/4: Requesting upload URLs and submitting documents...")
-            step4_body = {
-                "files": [
-                    {
-                        "fileName": "teacher_document.pdf",
-                        "mimeType": "application/pdf",
-                        "fileSize": pdf_size,
-                    },
-                    {
-                        "fileName": "teacher_document.png",
-                        "mimeType": "image/png",
-                        "fileSize": png_size,
-                    },
-                ]
-            }
+            current_step = self._advance_to_document_upload(current_step)
+            if current_step in ("pending", "success"):
+                return self._submission_result({"currentStep": current_step})
 
-            step4_data, step4_status = self._request(
-                "POST",
-                (
-                    f"{SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/docUpload"
+            step4_files = [
+                self._document_descriptor(
+                    "teacher_document.pdf", "application/pdf", pdf_data
                 ),
-                step4_body,
-            )
-
-            documents = step4_data.get("documents") or []
-            if len(documents) < 2:
-                raise Exception("Failed to obtain upload URLs")
-
-            pdf_upload_url = documents[0]["uploadUrl"]
-            png_upload_url = documents[1]["uploadUrl"]
+                self._document_descriptor(
+                    "teacher_document.png", "image/png", png_data
+                ),
+            ]
+            documents, submission_url = self._initiate_document_upload(step4_files)
             logger.info("Upload URLs obtained successfully")
 
-            if not self._upload_to_s3(pdf_upload_url, pdf_data, "application/pdf"):
-                raise Exception("PDF upload failed")
-            if not self._upload_to_s3(png_upload_url, png_data, "image/png"):
-                raise Exception("PNG upload failed")
+            self._upload_documents(documents, [pdf_data, png_data])
             logger.info("Teacher ID PDF/PNG uploaded successfully")
 
-            step6_data = self._finish_submission(
-                (
-                    f"{SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/completeDocUpload"
-                ),
-            )
+            step6_data = self._complete_document_upload(submission_url)
             logger.info(
                 "Document submission completed: %s", step6_data.get("currentStep")
             )
