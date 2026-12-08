@@ -2,6 +2,7 @@
 
 # SheerID API settings
 PROGRAM_ID = '67c8c14f5f17a83b745e3f82'
+# Can be overridden with SHEERID_PROGRAM_ID_ONE (env) or /setprogram (live, no restart)
 SHEERID_BASE_URL = 'https://services.sheerid.com'
 MY_SHEERID_URL = 'https://my.sheerid.com'
 
@@ -144,6 +145,9 @@ DEFAULT_UTM_PARAMS = {
 }
 
 # CAPTCHA settings (for SheerID 2026 update)
+# NOTE: the effective values now come from the global .env configuration
+# (CAPTCHA_SERVICE / CAPTCHA_API_KEY / CAPSOLVER_API_KEY / SHEERID_CAPTCHA_SITEKEY)
+# and can be overridden per platform - see utils/captcha_solver.py
 CAPTCHA_SERVICE = ''
 CAPTCHA_API_KEY = ''
 CAPTCHA_SOLVE_TIMEOUT = 120

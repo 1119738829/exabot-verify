@@ -5,7 +5,8 @@ from typing import Dict, Optional, Tuple
 
 import httpx
 
-from utils.captcha_solver import CaptchaSolver
+from utils.captcha_solver import CaptchaSolver, get_solver
+from utils.platforms import get_program_id
 from utils.sheerid_base import BaseSheerIDVerifier
 
 from . import config
@@ -20,18 +21,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Global CAPTCHA solver instance (auto-solving fallback)
-_captcha_solver = CaptchaSolver(
-    service=config.CAPTCHA_SERVICE,
-    api_key=config.CAPTCHA_API_KEY,
-    timeout=config.CAPTCHA_SOLVE_TIMEOUT,
-    sitekey=config.SHEERID_CAPTCHA_SITEKEY,
-    page_url=config.SHEERID_CAPTCHA_PAGE_URL,
-)
+# CAPTCHA solvers are created lazily per platform (see utils.captcha_solver)
 
 
 class SheerIDVerifier(BaseSheerIDVerifier):
     """SheerID teacher identity verifier for Bolt.new Teacher."""
+
+    PLATFORM_KEY = "bolt"
 
     def __init__(
         self,
@@ -41,10 +37,10 @@ class SheerIDVerifier(BaseSheerIDVerifier):
     ):
         super().__init__(
             verification_id=verification_id,
-            program_id=config.PROGRAM_ID,
+            program_id=get_program_id(self.PLATFORM_KEY),
             base_url=config.SHEERID_BASE_URL,
             my_sheerid_url=config.MY_SHEERID_URL,
-            captcha_solver=captcha_solver or _captcha_solver,
+            captcha_solver=captcha_solver or get_solver(self.PLATFORM_KEY),
         )
         self.install_page_url = self.normalize_url(install_page_url)
         self.external_user_id = self.parse_external_user_id(self.install_page_url)
@@ -77,7 +73,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
     def create_verification(self) -> str:
         """Request a new verificationId from my.sheerid.com using installPageUrl."""
         body = {
-            "programId": config.PROGRAM_ID,
+            "programId": self.program_id,
             "installPageUrl": self.install_page_url,
         }
         data, status = self._request(

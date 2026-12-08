@@ -47,17 +47,67 @@ HELP_NOTION_URL = _get_env_str(
 )
 
 # CAPTCHA solving service configuration (optional fallback)
-# Supported services: "2captcha", "anticaptcha", "capmonster", or "" for disabled
+# Supported services: "capsolver", "2captcha", "anticaptcha", "capmonster",
+# or "" for disabled (users then have to pass a manual token).
 CAPTCHA_SERVICE = _get_env_str("CAPTCHA_SERVICE", "")
 CAPTCHA_API_KEY = _get_env_str("CAPTCHA_API_KEY", "")
+# Service specific API keys (they take precedence over CAPTCHA_API_KEY).
+# The runtime code reads these from the environment through utils/platforms.py;
+# they are mirrored here so configuration is visible in one place.
+CAPSOLVER_API_KEY = _get_env_str("CAPSOLVER_API_KEY", "")
+ANTICAPTCHA_API_KEY = _get_env_str("ANTICAPTCHA_API_KEY", "")
+CAPMONSTER_API_KEY = _get_env_str("CAPMONSTER_API_KEY", "")
+TWOCAPTCHA_API_KEY = _get_env_str("TWOCAPTCHA_API_KEY", "")
 # Maximum time to wait for CAPTCHA solving (seconds)
 CAPTCHA_SOLVE_TIMEOUT = _get_env_int("CAPTCHA_SOLVE_TIMEOUT", 120)
+# Delay between two solver polling requests (seconds)
+CAPTCHA_SOLVE_INTERVAL = _get_env_int("CAPTCHA_SOLVE_INTERVAL", 2)
+# CAPTCHA type: "auto" (detected from the site key), "hcaptcha", "turnstile" or "recaptcha"
+CAPTCHA_TASK_TYPE = _get_env_str("CAPTCHA_TASK_TYPE", "auto")
+# reCAPTCHA v3 action name (required by CapSolver's ReCaptchaV3TaskProxyLess)
+CAPTCHA_PAGE_ACTION = _get_env_str("CAPTCHA_PAGE_ACTION", "verify")
+# Optional CapSolver API base URL override (self-hosted proxy / tests)
+CAPSOLVER_API_BASE = _get_env_str("CAPSOLVER_API_BASE", "https://api.capsolver.com")
 # CAPTCHA site key for SheerID (hCaptcha/Turnstile) - update if SheerID changes this
 SHEERID_CAPTCHA_SITEKEY = _get_env_str("SHEERID_CAPTCHA_SITEKEY", "")
 # SheerID verification page URL for CAPTCHA solving
 SHEERID_CAPTCHA_PAGE_URL = _get_env_str(
     "SHEERID_CAPTCHA_PAGE_URL", "https://services.sheerid.com/verify/"
 )
+
+# Per-platform program IDs (override the defaults shipped in <platform>/config.py).
+# Every platform can be rotated independently, e.g.:
+#   SHEERID_PROGRAM_ID_ONE=67c8c14f5f17a83b745e3f82
+#   SHEERID_PROGRAM_ID_K12=68d47554aa292d20b9bec8f7
+#   SHEERID_PROGRAM_ID_SPOTIFY=63fd266996552d469aea40e1
+#   SHEERID_PROGRAM_ID_BOLT=68cc6a2e64f55220de204448
+#   SHEERID_PROGRAM_ID_YOUTUBE=67c8c14f5f17a83b745e3f82
+#   SHEERID_PROGRAM_ID_MILITARY=68d47554aa292d20b9bec8f7
+# Per-platform CAPTCHA overrides use the same suffix, e.g.
+#   SHEERID_CAPTCHA_SITEKEY_SPOTIFY=..., CAPTCHA_SERVICE_SPOTIFY=capsolver
+
+# Payment process configuration (buying credit packages).
+# Provider: "stars" (Telegram Stars, currency XTR - no provider token needed),
+# "telegram" (Telegram Payments with a provider token, fiat), "manual"
+# (bank/crypto transfer that the admin confirms with /confirmorder) or "disabled".
+# Telegram requires digital goods and services to be sold for Telegram Stars, so
+# "stars" is the recommended value for this bot.
+PAYMENT_PROVIDER = _get_env_str("PAYMENT_PROVIDER", "manual")
+# Provider token from @BotFather (Telegram Payments) - only required for
+# provider=telegram. Telegram Stars never uses it.
+# It is a secret: it is never logged and never shown in bot replies.
+TELEGRAM_PAYMENT_TOKEN = _get_env_str("TELEGRAM_PAYMENT_TOKEN", "")
+# Currency for credit packages (ISO 4217, e.g. USD, EUR) - ignored by Telegram
+# Stars, which always charges in XTR.
+PAYMENT_CURRENCY = _get_env_str("PAYMENT_CURRENCY", "USD")
+# How many Telegram Stars one unit of PAYMENT_CURRENCY is worth. It is used for
+# packages that do not define an explicit "stars" price (see PAYMENT_PACKAGES).
+PAYMENT_STARS_PER_USD = _get_env_int("PAYMENT_STARS_PER_USD", 50)
+# Optional JSON list of credit packages (see env.example). Can also be changed at
+# runtime with /setpackages - that override takes precedence.
+PAYMENT_PACKAGES = _get_env_str("PAYMENT_PACKAGES", "")
+# Payment details shown for the manual provider (bank account / crypto wallet)
+PAYMENT_INSTRUCTIONS = _get_env_str("PAYMENT_INSTRUCTIONS", "")
 
 # Database configuration
 MYSQL_HOST = _get_env_str("MYSQL_HOST", "localhost")
@@ -71,7 +121,12 @@ LOG_SENSITIVE_DATA = _get_env_bool("LOG_SENSITIVE_DATA", False)
 
 # Validation
 if not BOT_TOKEN:
-    raise ValueError("BOT_TOKEN environment variable is required")
+    import logging
+
+    logging.getLogger(__name__).warning(
+        "BOT_TOKEN is not set. Set it in .env before starting the bot "
+        "(only required at startup, not for imports/CLI tools/tests)."
+    )
 
 if ADMIN_USER_ID == 123456789:
     import logging

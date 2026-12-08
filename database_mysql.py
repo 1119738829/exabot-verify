@@ -11,6 +11,19 @@ from dotenv import load_dotenv
 from pymysql.cursors import DictCursor
 
 from config import CHECKIN_REWARD, INVITE_REWARD, REGISTER_REWARD
+from utils.payments import (
+    RESULT_ALREADY_PAID,
+    RESULT_ERROR,
+    RESULT_GRANTED,
+    RESULT_INSUFFICIENT,
+    RESULT_NOT_FOUND,
+    RESULT_NOT_PENDING,
+    STATUS_CANCELLED,
+    STATUS_PAID,
+    STATUS_PENDING,
+    STATUS_REFUNDED,
+    generate_order_id,
+)
 
 # Load environment variables
 load_dotenv()
@@ -148,6 +161,22 @@ class MySQLDatabase:
             cursor.close()
             self._release_conn(conn)
 
+    @contextmanager
+    def _transaction_cursor(self, dict_cursor: bool = False):
+        """Context manager for multi-statement transactions (commits on success)."""
+        conn = self._get_conn()
+        cursor_class = DictCursor if dict_cursor else None
+        cursor = conn.cursor(cursor_class)
+        try:
+            yield cursor
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            cursor.close()
+            self._release_conn(conn)
+
     def init_database(self):
         """Create required database tables if they do not exist."""
         with self._managed_cursor() as cursor:
@@ -238,12 +267,73 @@ class MySQLDatabase:
                 """
             )
 
+            # Runtime settings table (e.g. per-platform program IDs)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS settings (
+                    setting_key VARCHAR(100) PRIMARY KEY,
+                    setting_value TEXT,
+                    updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """
+            )
+
+            # Payment orders (buying credit packages)
+            cursor.execute(
+                """
+                CREATE TABLE IF NOT EXISTS payment_orders (
+                    order_id VARCHAR(64) PRIMARY KEY,
+                    user_id BIGINT NOT NULL,
+                    package_id VARCHAR(64) NOT NULL,
+                    credits INT NOT NULL,
+                    amount INT NOT NULL,
+                    currency VARCHAR(10) NOT NULL,
+                    provider VARCHAR(20) NOT NULL,
+                    status VARCHAR(20) NOT NULL DEFAULT 'pending',
+                    provider_ref VARCHAR(255),
+                    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                    paid_at DATETIME NULL,
+                    refunded_at DATETIME NULL,
+                    INDEX idx_order_user (user_id),
+                    INDEX idx_order_status (status),
+                    FOREIGN KEY (user_id) REFERENCES users(user_id)
+                ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+                """
+            )
+
+            # Older installations created payment_orders without the refund
+            # marker (telegram_payment_charge_id refunds, see /refundorder).
+            self._ensure_column(cursor, "payment_orders", "refunded_at", "DATETIME NULL")
+
         logger.info("MySQL database tables initialized")
+
+    @staticmethod
+    def _ensure_column(cursor, table: str, column: str, ddl: str) -> bool:
+        """Add *column* to *table* when it is missing (idempotent migration).
+
+        ``CREATE TABLE IF NOT EXISTS`` never adds columns to a table that already
+        exists, so upgrades from an older release would otherwise fail on the
+        first query that touches the new column.
+        """
+        try:
+            cursor.execute(f"SHOW COLUMNS FROM {table} LIKE %s", (column,))
+            if cursor.fetchone():
+                return False
+            cursor.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
+            logger.info("Added column %s.%s", table, column)
+            return True
+        except Exception as e:  # never block startup because of a migration
+            logger.warning("Could not ensure column %s.%s: %s", table, column, e)
+            return False
 
     def create_user(
         self, user_id: int, username: str, full_name: str, invited_by: Optional[int] = None
     ) -> bool:
         """Create a new user and award referral bonus if applicable."""
+        # Prevent self-referral credit farming
+        if invited_by is not None and invited_by == user_id:
+            invited_by = None
+
         try:
             with self._managed_cursor() as cursor:
                 cursor.execute(
@@ -275,6 +365,400 @@ class MySQLDatabase:
         except Exception as e:
             logger.error("Failed to create user: %s", e)
             return False
+
+    def update_user_profile(self, user_id: int, username: str, full_name: str) -> bool:
+        """Update a user's cached profile information."""
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "UPDATE users SET username = %s, full_name = %s WHERE user_id = %s",
+                    (username, full_name, user_id),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to update user profile: %s", e)
+            return False
+
+    def get_setting(self, key: str) -> Optional[str]:
+        """Return a runtime setting value (or None when it is not set)."""
+        if not key:
+            return None
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT setting_value FROM settings WHERE setting_key = %s",
+                    (key,),
+                )
+                row = cursor.fetchone()
+                if not row:
+                    return None
+                value = row.get("setting_value") if isinstance(row, dict) else row[0]
+                return value
+        except Exception as e:
+            logger.error("Failed to read setting '%s': %s", key, e)
+            return None
+
+    def set_setting(self, key: str, value: str) -> bool:
+        """Create or update a runtime setting."""
+        if not key:
+            return False
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO settings (setting_key, setting_value, updated_at)
+                    VALUES (%s, %s, NOW())
+                    ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()
+                    """,
+                    (key, value),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to store setting '%s': %s", key, e)
+            return False
+
+    def delete_setting(self, key: str) -> bool:
+        """Delete a runtime setting."""
+        if not key:
+            return False
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "DELETE FROM settings WHERE setting_key = %s",
+                    (key,),
+                )
+            return True
+        except Exception as e:
+            logger.error("Failed to delete setting '%s': %s", key, e)
+            return False
+
+    def get_settings(self) -> Dict[str, str]:
+        """Return all runtime settings as a key/value mapping."""
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute("SELECT setting_key, setting_value FROM settings")
+                rows = cursor.fetchall() or []
+            return {
+                row["setting_key"]: row["setting_value"]
+                for row in rows
+                if isinstance(row, dict)
+            }
+        except Exception as e:
+            logger.error("Failed to read settings: %s", e)
+            return {}
+
+    @staticmethod
+    def _payment_order_row(row: Dict) -> Dict:
+        """Return a payment order row with ISO formatted timestamps."""
+        result = dict(row)
+        for field in ("created_at", "paid_at", "refunded_at"):
+            value = result.get(field)
+            if hasattr(value, "isoformat"):
+                result[field] = value.isoformat()
+        return result
+
+    def create_payment_order(
+        self,
+        user_id: int,
+        package_id: str,
+        credits: int,
+        amount: int,
+        currency: str,
+        provider: str,
+        order_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Create a pending payment order and return its order id."""
+        if not user_id or not package_id or credits <= 0 or amount <= 0:
+            return None
+        if not self.user_exists(user_id):
+            return None
+
+        order_id = order_id or generate_order_id()
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    """
+                    INSERT INTO payment_orders
+                    (order_id, user_id, package_id, credits, amount, currency, provider, status, created_at)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s, %s, NOW())
+                    """,
+                    (
+                        order_id,
+                        user_id,
+                        package_id,
+                        credits,
+                        amount,
+                        currency,
+                        provider,
+                        STATUS_PENDING,
+                    ),
+                )
+            return order_id
+        except pymysql.err.IntegrityError:
+            logger.error("Payment order already exists: %s", order_id)
+            return None
+        except Exception as e:
+            logger.error("Failed to create payment order: %s", e)
+            return None
+
+    def get_payment_order(self, order_id: str) -> Optional[Dict]:
+        """Fetch a payment order by order id."""
+        if not order_id:
+            return None
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT * FROM payment_orders WHERE order_id = %s", (order_id,)
+                )
+                row = cursor.fetchone()
+                return self._payment_order_row(row) if row else None
+        except Exception as e:
+            logger.error("Failed to get payment order %s: %s", order_id, e)
+            return None
+
+    def get_user_payment_orders(self, user_id: int, limit: int = 10) -> List[Dict]:
+        """Return the most recent payment orders of a user."""
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    """
+                    SELECT * FROM payment_orders
+                    WHERE user_id = %s
+                    ORDER BY created_at DESC
+                    LIMIT %s
+                    """,
+                    (user_id, max(1, min(int(limit), 100))),
+                )
+                return [self._payment_order_row(row) for row in (cursor.fetchall() or [])]
+        except Exception as e:
+            logger.error("Failed to get payment orders for user %s: %s", user_id, e)
+            return []
+
+    def get_payment_orders(
+        self, status: Optional[str] = None, limit: int = 50
+    ) -> List[Dict]:
+        """Return payment orders, optionally filtered by status."""
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                if status:
+                    cursor.execute(
+                        """
+                        SELECT * FROM payment_orders
+                        WHERE status = %s
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                        """,
+                        (status, max(1, min(int(limit), 200))),
+                    )
+                else:
+                    cursor.execute(
+                        """
+                        SELECT * FROM payment_orders
+                        ORDER BY created_at DESC
+                        LIMIT %s
+                        """,
+                        (max(1, min(int(limit), 200)),),
+                    )
+                return [self._payment_order_row(row) for row in (cursor.fetchall() or [])]
+        except Exception as e:
+            logger.error("Failed to get payment orders: %s", e)
+            return []
+
+    def mark_payment_order_paid(self, order_id: str, provider_ref: str = "") -> str:
+        """Move an order to paid and grant its credits exactly once.
+
+        The ``pending -> paid`` transition and the credit grant happen inside one
+        transaction, so a retried provider callback or a duplicate admin
+        confirmation can never grant the credits twice.
+
+        Returns one of the ``utils.payments`` RESULT_* codes.
+        """
+        if not order_id:
+            return RESULT_NOT_FOUND
+        try:
+            with self._transaction_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT * FROM payment_orders WHERE order_id = %s FOR UPDATE",
+                    (order_id,),
+                )
+                order = cursor.fetchone()
+                if not order:
+                    return RESULT_NOT_FOUND
+
+                status = order.get("status")
+                if status == STATUS_PAID:
+                    # Already settled: report success without touching the balance
+                    return RESULT_ALREADY_PAID
+                if status != STATUS_PENDING:
+                    return RESULT_NOT_PENDING
+
+                cursor.execute(
+                    """
+                    UPDATE payment_orders
+                    SET status = %s, provider_ref = %s, paid_at = NOW()
+                    WHERE order_id = %s AND status = %s
+                    """,
+                    (STATUS_PAID, provider_ref or None, order_id, STATUS_PENDING),
+                )
+                if cursor.rowcount == 0:
+                    return RESULT_NOT_PENDING
+
+                cursor.execute(
+                    "UPDATE users SET balance = balance + %s WHERE user_id = %s",
+                    (order.get("credits"), order.get("user_id")),
+                )
+                return RESULT_GRANTED
+        except Exception as e:
+            logger.error("Failed to mark payment order %s paid: %s", order_id, e)
+            return RESULT_ERROR
+
+    def cancel_payment_order(self, order_id: str) -> str:
+        """Cancel a pending payment order.
+
+        Returns one of the ``utils.payments`` RESULT_* codes.
+        """
+        if not order_id:
+            return RESULT_NOT_FOUND
+        try:
+            with self._transaction_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT * FROM payment_orders WHERE order_id = %s FOR UPDATE",
+                    (order_id,),
+                )
+                order = cursor.fetchone()
+                if not order:
+                    return RESULT_NOT_FOUND
+                if order.get("status") != STATUS_PENDING:
+                    return RESULT_NOT_PENDING
+
+                cursor.execute(
+                    "UPDATE payment_orders SET status = %s WHERE order_id = %s AND status = %s",
+                    (STATUS_CANCELLED, order_id, STATUS_PENDING),
+                )
+                return RESULT_GRANTED if cursor.rowcount > 0 else RESULT_NOT_PENDING
+        except Exception as e:
+            logger.error("Failed to cancel payment order %s: %s", order_id, e)
+            return RESULT_ERROR
+
+    def refund_payment_order(self, order_id: str) -> str:
+        """Refund a paid order and claw its credits back.
+
+        The credits are only removed when the user still has them, so a refund
+        can never silently push a balance below zero.
+
+        Returns one of the ``utils.payments`` RESULT_* codes.
+        """
+        if not order_id:
+            return RESULT_NOT_FOUND
+        try:
+            with self._transaction_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    "SELECT * FROM payment_orders WHERE order_id = %s FOR UPDATE",
+                    (order_id,),
+                )
+                order = cursor.fetchone()
+                if not order:
+                    return RESULT_NOT_FOUND
+                if order.get("status") != STATUS_PAID:
+                    return RESULT_NOT_PENDING
+
+                cursor.execute(
+                    """
+                    UPDATE users
+                    SET balance = balance - %s
+                    WHERE user_id = %s AND balance >= %s
+                    """,
+                    (order.get("credits"), order.get("user_id"), order.get("credits")),
+                )
+                if cursor.rowcount == 0:
+                    # Credits were already spent: leave the order untouched
+                    return RESULT_INSUFFICIENT
+
+                cursor.execute(
+                    "UPDATE payment_orders SET status = %s WHERE order_id = %s AND status = %s",
+                    (STATUS_REFUNDED, order_id, STATUS_PAID),
+                )
+                return RESULT_GRANTED if cursor.rowcount > 0 else RESULT_NOT_PENDING
+        except Exception as e:
+            logger.error("Failed to refund payment order %s: %s", order_id, e)
+            return RESULT_ERROR
+
+    def mark_payment_order_provider_refunded(self, order_id: str) -> bool:
+        """Record that the money was refunded through the provider.
+
+        For Telegram Stars this stores the fact that ``refundStarPayment``
+        succeeded, so the same charge is never refunded twice by accident.
+        Returns True when the marker was written.
+        """
+        if not order_id:
+            return False
+        try:
+            with self._managed_cursor() as cursor:
+                cursor.execute(
+                    "UPDATE payment_orders SET refunded_at = NOW() WHERE order_id = %s",
+                    (order_id,),
+                )
+                return cursor.rowcount > 0
+        except Exception as e:
+            logger.error("Failed to record the refund of order %s: %s", order_id, e)
+            return False
+
+    def get_payment_stats_by_provider(self) -> List[Dict]:
+        """Return order counts/totals grouped by provider, currency and status."""
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    """
+                    SELECT provider,
+                           currency,
+                           status,
+                           COUNT(*) AS count,
+                           COALESCE(SUM(amount), 0) AS amount,
+                           COALESCE(SUM(credits), 0) AS credits
+                    FROM payment_orders
+                    GROUP BY provider, currency, status
+                    ORDER BY provider, currency, status
+                    """
+                )
+                return [
+                    {
+                        "provider": row["provider"],
+                        "currency": row["currency"],
+                        "status": row["status"],
+                        "count": int(row["count"]),
+                        "amount": int(row["amount"]),
+                        "credits": int(row["credits"]),
+                    }
+                    for row in (cursor.fetchall() or [])
+                ]
+        except Exception as e:
+            logger.error("Failed to get payment stats by provider: %s", e)
+            return []
+
+    def get_payment_stats(self) -> Dict[str, Dict[str, int]]:
+        """Return order counts and totals grouped by status."""
+        stats: Dict[str, Dict[str, int]] = {}
+        try:
+            with self._managed_cursor(dict_cursor=True) as cursor:
+                cursor.execute(
+                    """
+                    SELECT status,
+                           COUNT(*) AS count,
+                           COALESCE(SUM(amount), 0) AS amount,
+                           COALESCE(SUM(credits), 0) AS credits
+                    FROM payment_orders
+                    GROUP BY status
+                    """
+                )
+                for row in cursor.fetchall() or []:
+                    stats[row["status"]] = {
+                        "count": int(row["count"]),
+                        "amount": int(row["amount"]),
+                        "credits": int(row["credits"]),
+                    }
+        except Exception as e:
+            logger.error("Failed to get payment stats: %s", e)
+        return stats
 
     def get_user(self, user_id: int) -> Optional[Dict]:
         """Fetch user record by user_id."""
@@ -374,7 +858,8 @@ class MySQLDatabase:
                     """,
                     (amount, user_id, amount),
                 )
-            return True
+                # rowcount == 0 means the balance was insufficient
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Failed to deduct balance: %s", e)
             return False
@@ -413,7 +898,8 @@ class MySQLDatabase:
                     """,
                     (CHECKIN_REWARD, user_id),
                 )
-            return True
+                # rowcount == 0 means the user already checked in today
+                return cursor.rowcount > 0
         except Exception as e:
             logger.error("Check-in failed: %s", e)
             return False
