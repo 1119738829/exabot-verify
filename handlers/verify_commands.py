@@ -120,11 +120,19 @@ def _step_failure_message(result: dict) -> str:
     if details.get("system_error_message"):
         lines.append(f"Details: {details['system_error_message']}")
     if current == "error" or "invalidStep" in (details.get("error_ids") or []):
-        lines += [
-            "",
-            "SheerID has closed that verification, so the same link cannot be reused. "
-            "Open the offer page again to get a new verification link, then run the command with it.",
-        ]
+        if str(step).startswith("Email loop"):
+            lines += [
+                "",
+                "SheerID refused to cancel the email step, so this verification cannot "
+                "continue. It now waits for a code sent to the school email inbox. "
+                "Open a new offer link and run the command again.",
+            ]
+        else:
+            lines += [
+                "",
+                "SheerID has closed that verification, so the same link cannot be reused. "
+                "Open the offer page again to get a new verification link, then run the command with it.",
+            ]
     lines += [
         "",
         "No automatic retry was made.",

@@ -493,17 +493,71 @@ class BaseSheerIDVerifier:
             )
         return data
 
-    def _cancel_email_loop(self) -> Dict:
-        """Skip SheerID's email loop so the flow can continue to docUpload.
+    @staticmethod
+    def _step_succeeded(data: object, status: Optional[int]) -> bool:
+        """Return True when a step response is a real success."""
+        return (
+            isinstance(data, dict)
+            and status is not None
+            and 200 <= status < 300
+            and not BaseSheerIDVerifier._error_ids(data)
+            and data.get("currentStep") != "error"
+        )
 
-        The email loop waits for a code sent to the address submitted earlier;
-        the documented DELETE cancels it and moves the verification to the
-        ``docUpload`` step.
+    def _skip_email_loop(self) -> Dict:
+        """Cancel SheerID's email loop so the upload step can start.
+
+        ``DELETE /step/emailLoop`` is the only documented call that needs no
+        SheerID API token: it cancels the running loop and moves the
+        verification to ``docUpload``. ``/emailLoop/resume`` and
+        ``/emailLoop/retrieveToken`` are protected by an API token the bot does
+        not have (they answer ``invalidApiToken``), so they are not used.
+
+        The cancel is accepted only while the verification is at the loop. A
+        refused cancel (``invalidStep``) is followed by a state read: when
+        SheerID already left the loop, that new step is used instead of failing
+        the whole attempt.
         """
-        report("SheerID is waiting for an email code; asking it to move on.")
-        data, status = self._request("DELETE", self._step_url("emailLoop"))
-        self._require_step_success("Email loop skip", data, status)
-        return data
+        report("SheerID is waiting for an email code; cancelling that step.")
+        data: object = {}
+        status: Optional[int] = None
+        for attempt in (1, 2):
+            data, status = self._request("DELETE", self._step_url("emailLoop"))
+            current = data.get("currentStep") if isinstance(data, dict) else None
+            if self._step_succeeded(data, status) and current != "emailLoop":
+                logger.info("Email loop cancelled; verification is at %s", current)
+                return data
+            logger.warning(
+                "Email loop cancel attempt %d was refused "
+                "(HTTP %s, currentStep=%s, errorIds=%s)",
+                attempt,
+                status,
+                current,
+                ", ".join(self._error_ids(data)) or "none",
+            )
+            latest, latest_status = self._verification_state()
+            latest_step = latest.get("currentStep") if isinstance(latest, dict) else None
+            if self._step_succeeded(latest, latest_status) and latest_step not in (
+                None,
+                "emailLoop",
+                "error",
+            ):
+                logger.info(
+                    "SheerID already left the email loop; verification is at %s",
+                    latest_step,
+                )
+                return latest
+            if attempt == 1:
+                time.sleep(1.0)
+        raise self._step_error(
+            "Email loop skip",
+            data,
+            status,
+            reason=(
+                "SheerID refused to cancel the email step; this verification "
+                "needs the email code"
+            ),
+        )
 
     # ------------------------------------------------------------------
     # Verification session: real step, age and replacement
@@ -671,6 +725,10 @@ class BaseSheerIDVerifier:
             )
         payload, status = self._request("POST", self._step_url(collect_step), body)
         self._require_step_success(f"Step '{collect_step}'", payload, status)
+        if payload.get("currentStep") == "emailLoop":
+            # Cancel the loop at once, while SheerID still has it open. A late
+            # cancel is refused with ``invalidStep`` and closes the session.
+            payload = self._skip_email_loop()
         return payload, status
 
     def _advance_to_document_upload(
@@ -701,7 +759,7 @@ class BaseSheerIDVerifier:
         current_step = state.get("currentStep")
         for _ in range(3):
             if current_step == "emailLoop":
-                data = self._cancel_email_loop()
+                data = self._skip_email_loop()
                 current_step = data.get("currentStep") or current_step
                 logger.info("Email loop skipped; verification is at %s", current_step)
                 continue

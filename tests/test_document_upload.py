@@ -259,7 +259,7 @@ class UploadAndCompleteTests(unittest.TestCase):
             recorder.calls.append({"method": method, "url": url, "body": body})
             if method == "GET":
                 return {"currentStep": "emailLoop"}, 200
-            if url.endswith("/step/emailLoop"):
+            if method == "DELETE":
                 return {"currentStep": "docUpload"}, 200
             return {"currentStep": "docUpload"}, 200
 
@@ -268,10 +268,43 @@ class UploadAndCompleteTests(unittest.TestCase):
         step = verifier._advance_to_document_upload("emailLoop")
 
         self.assertEqual(step, "docUpload")
-        # The step is read from SheerID before the loop is skipped.
-        self.assertEqual(recorder.calls[0]["method"], "GET")
-        self.assertEqual(recorder.calls[1]["method"], "DELETE")
+        # The step is read from SheerID, then the loop is cancelled with DELETE.
+        self.assertEqual([call["method"] for call in recorder.calls], ["GET", "DELETE"])
         self.assertTrue(recorder.calls[1]["url"].endswith("/step/emailLoop"))
+
+    def test_email_loop_never_uses_the_api_token_endpoints(self):
+        """resume and retrieveToken need a SheerID API token; the bot has none."""
+        recorder = Recorder()
+
+        def scripted(method, url, body=None, timeout=None):
+            recorder.calls.append({"method": method, "url": url, "body": body})
+            if method == "GET":
+                return {"currentStep": "emailLoop"}, 200
+            return {"currentStep": "docUpload"}, 200
+
+        verifier = make_verifier(scripted)
+
+        verifier._advance_to_document_upload("emailLoop")
+
+        urls = recorder.urls()
+        self.assertFalse(any(url.endswith("/resume") for url in urls))
+        self.assertFalse(any("retrieveToken" in url for url in urls))
+        self.assertFalse(any(call["method"] == "POST" for call in recorder.calls))
+
+    def test_email_loop_already_finished_is_not_an_error(self):
+        """invalidStep can mean SheerID already moved on; use the real step."""
+        steps = iter(["emailLoop", "docUpload"])
+
+        def scripted(method, url, body=None, timeout=None):
+            if method == "GET":
+                return {"currentStep": next(steps, "docUpload")}, 200
+            return {"currentStep": "error", "errorIds": ["invalidStep"]}, 400
+
+        verifier = make_verifier(scripted)
+
+        step = verifier._advance_to_document_upload("emailLoop")
+
+        self.assertEqual(step, "docUpload")
 
     def test_other_waiting_steps_are_not_uploaded(self):
         def scripted(method, url, body=None, timeout=None):
@@ -286,7 +319,7 @@ class UploadAndCompleteTests(unittest.TestCase):
         def scripted(method, url, body=None, timeout=None):
             if method == "GET":
                 return {"currentStep": "emailLoop"}, 200
-            return {"currentStep": "error", "errorIds": ["invalidRequest"]}, 400
+            return {"currentStep": "error", "errorIds": ["invalidStep"]}, 400
 
         verifier = make_verifier(scripted)
 
@@ -295,6 +328,7 @@ class UploadAndCompleteTests(unittest.TestCase):
 
         self.assertEqual(caught.exception.http_status, 400)
         self.assertIn("Email loop skip", str(caught.exception))
+        self.assertIn("email code", str(caught.exception))
 
     def test_failure_result_exposes_the_step_error(self):
         verifier = make_verifier(Recorder())
@@ -489,6 +523,29 @@ class VerificationSessionTests(unittest.TestCase):
 
         with self.assertRaisesRegex(SheerIDStepError, "expects 'smsLoop'"):
             verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+    def test_collect_step_cancels_the_email_loop_at_once(self):
+        calls = []
+
+        def scripted(method, url, body=None, timeout=None):
+            calls.append((method, url))
+            if method == "GET":
+                return {
+                    "currentStep": "collectStudentPersonalInfo",
+                    "created": int(time.time() * 1000),
+                }, 200
+            if method == "DELETE":
+                return {"currentStep": "docUpload"}, 200
+            return {"currentStep": "emailLoop"}, 200
+
+        verifier = self._verifier(scripted)
+        payload, _ = verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"firstName": "A"}
+        )
+
+        self.assertEqual(payload["currentStep"], "docUpload")
+        self.assertEqual(calls[-1][0], "DELETE")
+        self.assertTrue(calls[-1][1].endswith(f"/{VERIFICATION_ID}/step/emailLoop"))
 
     def test_already_past_the_info_step_is_not_submitted_again(self):
         def scripted(method, url, body=None, timeout=None):
