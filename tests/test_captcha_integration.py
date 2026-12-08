@@ -359,8 +359,11 @@ class VerifierSolverIntegrationTests(LocalCapSolverServerMixin, unittest.TestCas
 
         self.assertTrue(result["success"])
         # The token that travelled through createTask/getTaskResult is the one
-        # SheerID received in the step 2 metadata.
-        token_sent_to_sheerid = sheerid_requests[0]["body"]["metadata"]["captchaToken"]
+        # SheerID received as a top-level field of the step 2 body.
+        token_sent_to_sheerid = sheerid_requests[0]["body"]["captchaToken"]
+        self.assertNotIn(
+            "captchaToken", sheerid_requests[0]["body"]["metadata"]
+        )
         self.assertEqual(token_sent_to_sheerid, "wire-token")
         self.assertEqual(
             [path for path, _ in self.server.calls],

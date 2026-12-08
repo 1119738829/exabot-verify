@@ -139,7 +139,7 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         data, status = verifier._request(
             "POST",
             "https://services.sheerid.com/step",
-            {"metadata": {"captchaToken": "solver-token"}},
+            {"metadata": {}, "captchaToken": "solver-token"},
         )
         self.assertEqual(status, 400)
         self.assertEqual(solver.calls, 0)
@@ -159,8 +159,9 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
 
     def test_no_token_injection_leaves_request_without_captcha(self):
         verifier = self._verifier([FakeResponse({"currentStep": "docUpload"})], None)
-        metadata = verifier._inject_captcha({})
+        metadata = verifier._prepare_captcha({})
         self.assertNotIn("captchaToken", metadata)
+        self.assertEqual(verifier._captcha_body_fields(), {})
 
     def test_solver_receives_the_verification_page_url(self):
         class RecordingSolver(FakeSolver):
@@ -180,8 +181,12 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
                 "?verificationId=6b17eb4346e74774b0ab26d0"
             )
         }
-        verifier._inject_captcha(metadata)
-        self.assertEqual(metadata["captchaToken"], "solver-token")
+        verifier._prepare_captcha(metadata)
+        # The token belongs to the request body, not to the metadata object.
+        self.assertNotIn("captchaToken", metadata)
+        self.assertEqual(
+            verifier._captcha_body_fields(), {"captchaToken": "solver-token"}
+        )
         self.assertEqual(solver.page_urls, [metadata["refererUrl"]])
 
     def test_failure_result_separates_solver_and_sheerid(self):
@@ -196,7 +201,7 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         verifier._request(
             "POST",
             "https://services.sheerid.com/step",
-            {"metadata": verifier._inject_captcha({})},
+            {"metadata": verifier._prepare_captcha({}), **verifier._captcha_body_fields()},
         )
         result = verifier._verification_failure(
             "Step 2 failed (status 400): {'errorIds': ['invalidCaptchaToken']}"
@@ -250,12 +255,15 @@ class SolverStatusSemanticsTests(unittest.TestCase):
         solver._http_client = transport
         with BaseSheerIDVerifier(captcha_solver=solver) as first:
             first._http_client = FakeHTTPClient([FakeResponse(sheerid_captcha_rejection(), 400)])
-            _, status = first._request("POST", "mock", {"metadata": first._inject_captcha({})})
+            _, status = first._request(
+                "POST", "mock", {"metadata": first._prepare_captcha({}), **first._captcha_body_fields()}
+            )
             self.assertEqual(status, 400)
             self.assertEqual(first.describe_captcha_state()["provider_reported_cost"], "0")
         with BaseSheerIDVerifier(captcha_solver=solver) as second:
             with self.assertRaisesRegex(ValueError, "no token"):
-                second._inject_captcha({})
+                second._prepare_captcha({})
+                second._captcha_body_fields()
             state = second.describe_captcha_state()
             self.assertIsNone(state["provider_reported_cost"])
             self.assertFalse(state["captcha_rejected"])
@@ -399,7 +407,11 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
             def verify(self, captcha_token=None):
                 if captcha_token:
                     self.set_captcha_token(captcha_token)
-                self._request("POST", "mock", {"metadata": self._inject_captcha({})})
+                self._request(
+                    "POST",
+                    "mock",
+                    {"metadata": self._prepare_captcha({}), **self._captcha_body_fields()},
+                )
                 return self._verification_failure("submission rejected")
 
         for token in (None, "manual-secret"):

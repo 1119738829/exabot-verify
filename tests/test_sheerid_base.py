@@ -68,14 +68,20 @@ class LifecycleTests(unittest.TestCase):
     def test_set_captcha_token(self):
         with BaseSheerIDVerifier(verification_id="abc") as verifier:
             verifier.set_captcha_token("tok123")
-            metadata = verifier._inject_captcha({"a": 1})
-            self.assertEqual(metadata["captchaToken"], "tok123")
-            self.assertEqual(metadata["a"], 1)
-
-    def test_inject_captcha_without_token_or_solver(self):
-        with BaseSheerIDVerifier(verification_id="abc") as verifier:
-            metadata = verifier._inject_captcha({})
+            metadata = verifier._prepare_captcha({"a": 1})
+            # SheerID expects captchaToken as a top-level body field, never
+            # nested inside metadata.
             self.assertNotIn("captchaToken", metadata)
+            self.assertEqual(metadata["a"], 1)
+            self.assertEqual(
+                verifier._captcha_body_fields(), {"captchaToken": "tok123"}
+            )
+
+    def test_captcha_body_fields_without_token_or_solver(self):
+        with BaseSheerIDVerifier(verification_id="abc") as verifier:
+            metadata = verifier._prepare_captcha({})
+            self.assertNotIn("captchaToken", metadata)
+            self.assertEqual(verifier._captcha_body_fields(), {})
 
     def test_check_step_error_raises(self):
         with BaseSheerIDVerifier(verification_id="abc") as verifier:

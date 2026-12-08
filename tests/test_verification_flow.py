@@ -55,9 +55,9 @@ class VerificationFlowTests(unittest.TestCase):
         self.assertTrue(result["pending"])
         # no manual token -> the configured solver is used automatically
         self.assertEqual(solver.calls, 1)
-        self.assertEqual(
-            requests[0]["body"]["metadata"]["captchaToken"], "solved-token"
-        )
+        # The token is a top-level body field and must not be nested in metadata.
+        self.assertEqual(requests[0]["body"]["captchaToken"], "solved-token")
+        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
 
         step2 = requests[0]
         self.assertIn("/step/collectStudentPersonalInfo", step2["url"])
@@ -67,15 +67,15 @@ class VerificationFlowTests(unittest.TestCase):
     def test_manual_captcha_token_is_injected(self):
         result, requests, solver = self._run_flow(captcha_token="manual-token")
         self.assertTrue(result["success"])
-        metadata = requests[0]["body"]["metadata"]
-        self.assertEqual(metadata["captchaToken"], "manual-token")
+        self.assertEqual(requests[0]["body"]["captchaToken"], "manual-token")
+        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
         self.assertEqual(solver.calls, 0)
 
     def test_captcha_is_solved_automatically_when_missing(self):
         result, requests, solver = self._run_flow()
         self.assertTrue(result["success"])
-        metadata = requests[0]["body"]["metadata"]
-        self.assertEqual(metadata["captchaToken"], "solved-token")
+        self.assertEqual(requests[0]["body"]["captchaToken"], "solved-token")
+        self.assertNotIn("captchaToken", requests[0]["body"]["metadata"])
         self.assertEqual(solver.calls, 1)
 
     def test_environment_override_is_used_in_the_referer_url(self):

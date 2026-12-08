@@ -118,7 +118,7 @@ def build_config_report(platform_key: Optional[str] = None) -> str:
             f"  page action        : {solver.page_action}",
             f"  timeout / interval : {solver.timeout}s / {solver.poll_interval}s",
             f"  createTask payload : {json.dumps(task_payload, sort_keys=True)}",
-            f"  token submitted as : metadata.captchaToken",
+            f"  token submitted as : body.captchaToken (top-level)",
             f"  ready              : {'yes' if status['ready'] else 'no'}",
         ]
     finally:

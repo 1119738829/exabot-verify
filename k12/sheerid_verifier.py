@@ -114,7 +114,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 },
                 "deviceFingerprintHash": self.device_fingerprint,
                 "locale": "en-US",
-                "metadata": self._inject_captcha(
+                "metadata": self._prepare_captcha(
                     {
                         "marketConsentValue": False,
                         "refererUrl": (
@@ -129,6 +129,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                         ),
                     }
                 ),
+                **self._captcha_body_fields(),
             }
 
             step2_data, step2_status = self._request(
