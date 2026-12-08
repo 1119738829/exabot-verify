@@ -68,7 +68,7 @@ class CaptchaSolver:
         self.timeout = timeout
         self.sitekey = sitekey
         self.page_url = page_url
-        self.task_type = (task_type or "auto").strip().lower()
+        self.task_type = platforms.normalize_task_type(task_type)
         self.poll_interval = max(1, int(poll_interval or 2))
         self.capsolver_api_base = (
             api_base or os.getenv("CAPSOLVER_API_BASE") or self.CAPSOLVER_API_BASE
@@ -90,6 +90,16 @@ class CaptchaSolver:
         self.task_extra = self._parse_task_extra(task_extra)
         self._http_client = httpx.Client(timeout=30.0)
         self._closed = False
+        # Diagnostics of the most recent solve attempt (never contains the key)
+        self.last_solve: Dict = {
+            "service": self.service,
+            "task_type": self.task_type,
+            "status": "idle",
+            "provider_status": "",
+            "task_id": "",
+            "token": False,
+            "error": "",
+        }
 
     def _parse_task_extra(self, task_extra: Optional[Dict]) -> Dict:
         """Return extra parameters merged into every task payload.
@@ -143,10 +153,12 @@ class CaptchaSolver:
                 "CAPTCHA solver not enabled. Set CAPTCHA_SERVICE, CAPTCHA_API_KEY "
                 "(or CAPSOLVER_API_KEY) and SHEERID_CAPTCHA_SITEKEY in .env"
             )
+            self._record_solve("error", error="solver not configured")
             return None
 
         sitekey = sitekey or self.sitekey
         page_url = page_url or self.page_url
+        self._record_solve("idle", task_type=self.resolve_task_type(sitekey))
 
         try:
             if self.service == "capsolver":
@@ -158,14 +170,45 @@ class CaptchaSolver:
             if self.service == "capmonster":
                 return self._solve_capmonster(sitekey, page_url)
 
-            logger.warning("Unknown CAPTCHA service: %s", self.service)
+            logger.warning(
+                "Unknown CAPTCHA service: %s (supported: capsolver, 2captcha, "
+                "anticaptcha, capmonster)",
+                self.service,
+            )
+            self._record_solve("error", error=f"unknown service: {self.service}")
             return None
         except Exception as e:
             logger.error("CAPTCHA solving failed: %s", e)
+            self._record_solve("error", error=str(e))
             return None
 
     # ``solve`` is a convenience alias used by newer call sites.
     solve = solve_hcaptcha
+
+    def _record_solve(
+        self,
+        status: str,
+        task_type: Optional[str] = None,
+        provider_status: str = "",
+        task_id: Optional[str] = None,
+        token: bool = False,
+        error: str = "",
+    ) -> None:
+        """Remember the last solve attempt for diagnostics (no secrets).
+
+        ``status`` is one of ``idle``, ``solved`` (the provider returned a
+        token), ``rejected`` (the provider answered with an error), ``empty``
+        (status ``ready`` but no token), ``timeout`` or ``error``.
+        """
+        self.last_solve = {
+            "service": self.service,
+            "task_type": task_type or self.last_solve.get("task_type") or self.task_type,
+            "status": status,
+            "provider_status": provider_status,
+            "task_id": str(task_id or self.last_solve.get("task_id") or ""),
+            "token": bool(token),
+            "error": str(error or ""),
+        }
 
     # ------------------------------------------------------------------
     # Helpers
@@ -330,18 +373,30 @@ class CaptchaSolver:
             "CapSolver createTask",
         )
         if result is None:
+            self._record_solve(
+                "error", task_type=task_type, error="createTask request failed"
+            )
             return None
 
         if self._has_error(result):
             self._log_api_error("CapSolver createTask", result)
+            self._record_solve(
+                "rejected",
+                task_type=task_type,
+                error=f"{result.get('errorCode')}: {result.get('errorDescription')}",
+            )
             return None
 
         task_id = result.get("taskId")
         if not task_id:
             logger.error("CapSolver did not return a taskId")
+            self._record_solve(
+                "error", task_type=task_type, error="missing taskId"
+            )
             return None
 
         logger.info("CAPTCHA submitted to CapSolver (task %s, type %s)", task_id, task_type)
+        self._record_solve("idle", task_type=task_type, task_id=str(task_id))
 
         return self._poll_task_result(
             service="CapSolver",
@@ -401,29 +456,60 @@ class CaptchaSolver:
                         service,
                         transient_errors,
                     )
+                self._record_solve(
+                    "error",
+                    task_id=task_id,
+                    error="getTaskResult request failed",
+                )
                 return None
 
             transient_errors = 0
 
             if self._has_error(result):
                 self._log_api_error(f"{service} task", result)
+                self._record_solve(
+                    "rejected",
+                    task_id=task_id,
+                    error=f"{result.get('errorCode')}: {result.get('errorDescription')}",
+                )
                 return None
 
             status = str(result.get("status") or "").lower()
             if status == "ready":
                 token = self._extract_token(result)
                 if token:
-                    logger.info("CAPTCHA solved successfully via %s", service)
+                    logger.info(
+                        "%s returned a solved token (task %s); the target "
+                        "service has NOT validated it yet",
+                        service,
+                        task_id,
+                    )
+                    self._record_solve(
+                        "solved",
+                        provider_status=status,
+                        task_id=task_id,
+                        token=True,
+                    )
                 else:
                     logger.error("%s reported status 'ready' without a token", service)
+                    self._record_solve(
+                        "empty", provider_status=status, task_id=task_id
+                    )
                 return token
             if status in ("processing", "idle"):
                 continue
 
             logger.error("%s returned unexpected status: %s", service, status or "(empty)")
+            self._record_solve(
+                "error", provider_status=status, task_id=task_id,
+                error=f"unexpected status: {status or '(empty)'}",
+            )
             return None
 
         logger.error("%s solving timed out after %ss", service, self.timeout)
+        self._record_solve(
+            "timeout", task_id=task_id, error=f"timeout after {self.timeout}s"
+        )
         return None
 
     # ------------------------------------------------------------------
@@ -467,13 +553,20 @@ class CaptchaSolver:
                     if isinstance(result, dict)
                     else "invalid response",
                 )
+                self._record_solve("rejected", task_type=task_type, error="submit failed")
                 return None
 
             captcha_id = result.get("request")
             if not captcha_id:
                 logger.error("2captcha did not return a captcha id")
+                self._record_solve(
+                    "error", task_type=task_type, error="missing captcha id"
+                )
                 return None
             logger.info("CAPTCHA submitted to 2captcha, ID: %s", captcha_id)
+            self._record_solve(
+                "idle", task_type=task_type, task_id=str(captcha_id)
+            )
 
             # Step 2: Poll for result
             start_time = time.time()
@@ -502,29 +595,61 @@ class CaptchaSolver:
                         )
                         continue
                     logger.error("2captcha polling failed: %s", e)
+                    self._record_solve(
+                        "error", task_id=str(captcha_id), error=str(e)
+                    )
                     return None
 
                 transient_errors = 0
                 if not isinstance(res_result, dict):
                     logger.error("2captcha returned an unexpected payload")
+                    self._record_solve(
+                        "error", task_id=str(captcha_id), error="unexpected payload"
+                    )
                     return None
                 if res_result.get("status") == 1:
                     token = res_result.get("request")
-                    logger.info("CAPTCHA solved successfully (ID: %s)", captcha_id)
-                    return str(token) if token else None
+                    if token:
+                        logger.info(
+                            "2captcha returned a solved token (ID: %s); the "
+                            "target service has NOT validated it yet",
+                            captcha_id,
+                        )
+                        self._record_solve(
+                            "solved",
+                            task_id=str(captcha_id),
+                            token=True,
+                        )
+                        return str(token)
+                    logger.error("2captcha reported success without a token")
+                    self._record_solve(
+                        "empty", task_id=str(captcha_id), error="missing token"
+                    )
+                    return None
                 if res_result.get("request") == "CAPCHA_NOT_READY":
                     continue
 
                 logger.error(
                     "2captcha solve failed: %s", res_result.get("request", "unknown")
                 )
+                self._record_solve(
+                    "rejected",
+                    task_id=str(captcha_id),
+                    error=str(res_result.get("request", "unknown")),
+                )
                 return None
 
             logger.error("2captcha solving timed out after %ss", self.timeout)
+            self._record_solve(
+                "timeout",
+                task_id=str(captcha_id),
+                error=f"timeout after {self.timeout}s",
+            )
             return None
 
         except Exception as e:
             logger.error("2captcha API error: %s", e)
+            self._record_solve("error", error=str(e))
             return None
 
     # ------------------------------------------------------------------
@@ -532,7 +657,7 @@ class CaptchaSolver:
     # ------------------------------------------------------------------
     _ANTICAPTCHA_TASKS = {
         "hcaptcha": "HCaptchaTaskProxyless",
-        "turnstile": "AntiTurnstileTask",
+        "turnstile": "AntiTurnstileTaskProxyless",
         "recaptcha": "RecaptchaV3TaskProxyless",
     }
     _CAPMONSTER_TASKS = {
@@ -595,18 +720,30 @@ class CaptchaSolver:
             f"{service} createTask",
         )
         if result is None:
+            self._record_solve(
+                "error", task_type=task_type, error="createTask request failed"
+            )
             return None
 
         if self._has_error(result):
             self._log_api_error(f"{service} createTask", result)
+            self._record_solve(
+                "rejected",
+                task_type=task_type,
+                error=f"{result.get('errorCode')}: {result.get('errorDescription')}",
+            )
             return None
 
         task_id = result.get("taskId")
         if not task_id:
             logger.error("%s did not return a taskId", service)
+            self._record_solve(
+                "error", task_type=task_type, error="missing taskId"
+            )
             return None
 
         logger.info("CAPTCHA submitted to %s (task %s)", service, task_id)
+        self._record_solve("idle", task_type=task_type, task_id=str(task_id))
 
         return self._poll_task_result(
             service=service, result_url=result_url, task_id=str(task_id)
@@ -679,7 +816,8 @@ def build_solver(platform_key: Optional[str] = None) -> CaptchaSolver:
     except (TypeError, ValueError):
         poll_interval = 2
 
-    task_type = (os.getenv("CAPTCHA_TASK_TYPE") or "auto").strip().lower()
+    task_type = platforms.get_captcha_task_type(platform_key)
+    page_action = platforms.get_captcha_page_action(platform_key)
 
     return CaptchaSolver(
         service=service,
@@ -689,7 +827,7 @@ def build_solver(platform_key: Optional[str] = None) -> CaptchaSolver:
         page_url=page_url,
         task_type=task_type,
         poll_interval=poll_interval,
-        page_action=os.getenv("CAPTCHA_PAGE_ACTION") or None,
+        page_action=page_action,
         task_extra=build_task_extra_from_env(),
     )
 
@@ -715,10 +853,31 @@ def reset_solver_cache() -> None:
 
 
 def get_captcha_status(platform_key: Optional[str] = None) -> Tuple[str, bool, bool]:
-    """Return ``(service, api_key_set, sitekey_set)`` for a platform."""
+    """Return ``(service, api_key_set, sitekey_set)`` for a platform.
+
+    API key resolution is platform-aware, so a per-platform key does not make
+    another platform look configured.
+    """
     service = platforms.get_captcha_service(platform_key)
     return (
         service or "(disabled)",
-        bool(service and platforms.get_api_key(service)),
+        bool(service and platforms.get_api_key(service, platform_key)),
         bool(platforms.get_sitekey(platform_key)),
     )
+
+
+def describe_captcha_status(platform_key: Optional[str] = None) -> Dict:
+    """Return a detailed, secret-free CAPTCHA configuration snapshot."""
+    service = platforms.get_captcha_service(platform_key)
+    api_key_set = bool(service and platforms.get_api_key(service, platform_key))
+    sitekey_set = bool(platforms.get_sitekey(platform_key))
+    supported = bool(service and service in platforms.SUPPORTED_CAPTCHA_SERVICES)
+    return {
+        "service": service or "(disabled)",
+        "service_supported": supported,
+        "api_key_set": api_key_set,
+        "sitekey_set": sitekey_set,
+        "ready": bool(supported and api_key_set and sitekey_set),
+        "task_type": platforms.get_captcha_task_type(platform_key),
+        "page_url": platforms.get_captcha_page_url(platform_key),
+    }

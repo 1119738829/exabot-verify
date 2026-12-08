@@ -172,12 +172,17 @@ async def _async_main() -> None:
             service = info["captcha_service"]
             if service == "(disabled)":
                 continue
-            if info["captcha_api_key_set"] and info["captcha_sitekey_set"]:
+            if info.get("captcha_ready"):
                 logger.info(
-                    "CAPTCHA auto-solving ready for %s (service=%s)", info["key"], service
+                    "CAPTCHA auto-solving ready for %s (service=%s, type=%s)",
+                    info["key"],
+                    service,
+                    info.get("captcha_task_type", "auto"),
                 )
             else:
                 missing = []
+                if not info.get("captcha_service_supported", False):
+                    missing.append("unsupported service")
                 if not info["captcha_api_key_set"]:
                     missing.append("API key")
                 if not info["captcha_sitekey_set"]:

@@ -28,7 +28,9 @@ def _format_programs_status() -> str:
             f"[{info['program_id_source']}]\n"
             f"   captcha: {info['captcha_service']} | "
             f"api key: {'set' if info['captcha_api_key_set'] else 'missing'} | "
-            f"sitekey: {'set' if info['captcha_sitekey_set'] else 'missing'}"
+            f"sitekey: {'set' if info['captcha_sitekey_set'] else 'missing'} | "
+            f"type: {info.get('captcha_task_type', 'auto')} | "
+            f"ready: {'yes' if info.get('captcha_ready') else 'no'}"
         )
     lines.append("")
     lines.append(

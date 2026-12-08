@@ -228,11 +228,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
         except Exception as e:
             logger.error("Verification failed: %s", e)
-            return {
-                "success": False,
-                "message": str(e),
-                "verification_id": self.verification_id,
-            }
+            return self._verification_failure(e)
 
     def _poll_for_result(
         self, max_wait: int, interval: int
@@ -261,8 +257,8 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                             "reward_code": reward_code,
                             "status": status_data,
                         }
-                    elif current_step == "error":
-                        error_ids = status_data.get("errorIds", [])
+                    elif current_step == "error" or self._error_ids(status_data):
+                        error_ids = self._error_ids(status_data)
                         return {
                             "success": False,
                             "pending": False,

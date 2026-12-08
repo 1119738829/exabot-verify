@@ -18,6 +18,7 @@ from one.sheerid_verifier import SheerIDVerifier as OneVerifier
 from spotify.sheerid_verifier import SheerIDVerifier as SpotifyVerifier
 from utils import platforms
 from utils.checks import reject_group_command
+from utils.sheerid_base import BaseSheerIDVerifier
 from utils.messages import get_insufficient_balance_message, get_verify_usage_message
 from youtube.sheerid_verifier import SheerIDVerifier as YouTubeVerifier
 
@@ -38,6 +39,50 @@ async def _safe_edit_text(
         await message.edit_text(text, parse_mode=parse_mode)
     except TelegramError:
         pass
+
+
+def _captcha_failure_message(result: dict, command_name: str) -> str:
+    """Build user guidance that separates solver output from SheerID validation."""
+    captcha_state = result.get("captcha_state") or {}
+    solver_note = ""
+    if captcha_state.get("solver_last_status") == "solved":
+        solver_note = (
+            "The automatic solver returned a token, but SheerID rejected it. "
+            "This is a SheerID-side rejection, not a solver timeout. Check the "
+            "CAPTCHA type/site key and the page URL; a manual token may also be "
+            "tried.\n\n"
+        )
+    elif captcha_state.get("token_source") == "manual":
+        solver_note = (
+            "SheerID rejected the manual token. Make sure it was copied from the "
+            "same verification session and has not expired.\n\n"
+        )
+    return (
+        f"❌ Verification failed: SheerID rejected the CAPTCHA token\n\n"
+        f"{solver_note}"
+        f"SheerID requires a valid CAPTCHA token (hCaptcha / Turnstile) for "
+        f"step 2.\n\n"
+        f"📋 How to get the token:\n"
+        f"1. Open the verification page in your browser\n"
+        f"2. Open DevTools (F12) → Network tab\n"
+        f"3. Solve the CAPTCHA challenge manually\n"
+        f"4. Find the request to sheerid.com and look for 'captchaToken' in the "
+        f"request body\n"
+        f"5. Copy the token value\n\n"
+        f"💡 Then retry with:\n"
+        f"`{command_name} <verification_url> <captcha_token>`\n\n"
+        f"Refunded {VERIFY_COST} credit(s)"
+    )
+
+
+def _captcha_problem(result: dict) -> bool:
+    """Return True when the result describes a SheerID CAPTCHA rejection."""
+    error_msg = result.get("message", "")
+    return bool(
+        result.get("captcha_rejected")
+        or "invalidCaptchaToken" in error_msg
+        or "captcha" in error_msg.lower()
+    )
 
 
 async def _handle_standard_verification(
@@ -147,6 +192,10 @@ async def _handle_standard_verification(
             result_msg = f"✅ {service_name} verification submitted successfully!\n\n"
             if result.get("pending"):
                 result_msg += "✨ Document submitted, awaiting SheerID review\n"
+                result_msg += (
+                    "This confirms the step was accepted, not that SheerID has "
+                    "approved the verification.\n"
+                )
                 result_msg += "⏱️ Estimated review time: a few minutes\n\n"
             if result.get("redirect_url"):
                 result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
@@ -155,20 +204,10 @@ async def _handle_standard_verification(
             db.add_balance(user_id, VERIFY_COST)
             error_msg = result.get("message", "Unknown error")
             # Provide specific guidance for CAPTCHA token errors (SheerID 2026 update)
-            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+            if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Verification failed: CAPTCHA token required\n\n"
-                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
-                    f"📋 How to get the token:\n"
-                    f"1. Open the verification page in your browser\n"
-                    f"2. Open DevTools (F12) → Network tab\n"
-                    f"3. Solve the CAPTCHA challenge manually\n"
-                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
-                    f"5. Copy the token value\n\n"
-                    f"💡 Then retry with:\n"
-                    f"`{command_name} <verification_url> <captcha_token>`\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    _captcha_failure_message(result, command_name),
                     parse_mode="Markdown",
                 )
             else:
@@ -270,20 +309,10 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         if not result.get("success"):
             db.add_balance(user_id, VERIFY_COST)
             error_msg = result.get("message", "Unknown error")
-            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+            if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Verification failed: CAPTCHA token required\n\n"
-                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
-                    f"📋 How to get the token:\n"
-                    f"1. Open the verification page in your browser\n"
-                    f"2. Open DevTools (F12) → Network tab\n"
-                    f"3. Solve the CAPTCHA challenge manually\n"
-                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
-                    f"5. Copy the token value\n\n"
-                    f"💡 Then retry with:\n"
-                    f"`/verify4 <verification_url> <captcha_token>`\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    _captcha_failure_message(result, "/verify4"),
                     parse_mode="Markdown",
                 )
             else:
@@ -397,8 +426,11 @@ async def _auto_get_reward_code(
                         if code:
                             logger.info("Retrieved reward code %s in %ss", code, elapsed)
                             return code
-                    elif current_step == "error":
-                        logger.warning("Review failed: %s", data.get("errorIds", []))
+                    elif current_step == "error" or BaseSheerIDVerifier._error_ids(data):
+                        logger.warning(
+                            "Review failed: %s",
+                            BaseSheerIDVerifier._error_ids(data),
+                        )
                         return None
 
                 await asyncio.sleep(interval)
@@ -484,6 +516,10 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
             result_msg = "✅ ChatGPT Military verification submitted successfully!\n\n"
             if result.get("pending"):
                 result_msg += "✨ Document submitted, awaiting SheerID review\n"
+                result_msg += (
+                    "This confirms the step was accepted, not that SheerID has "
+                    "approved the verification.\n"
+                )
                 result_msg += "⏱️ Estimated review time: a few minutes\n\n"
             if result.get("redirect_url"):
                 result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
@@ -491,20 +527,10 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         else:
             db.add_balance(user_id, VERIFY_COST)
             error_msg = result.get("message", "Unknown error")
-            if "invalidCaptchaToken" in error_msg or "captcha" in error_msg.lower():
+            if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    f"❌ Verification failed: CAPTCHA token required\n\n"
-                    f"SheerID now requires a CAPTCHA token (hCaptcha / Turnstile) for step 2.\n\n"
-                    f"📋 How to get the token:\n"
-                    f"1. Open the verification page in your browser\n"
-                    f"2. Open DevTools (F12) → Network tab\n"
-                    f"3. Solve the CAPTCHA challenge manually\n"
-                    f"4. Find the request to sheerid.com and look for 'captchaToken' in the request body\n"
-                    f"5. Copy the token value\n\n"
-                    f"💡 Then retry with:\n"
-                    f"`/verify6 <verification_url> <captcha_token>`\n\n"
-                    f"Refunded {VERIFY_COST} credit(s)",
+                    _captcha_failure_message(result, "/verify6"),
                     parse_mode="Markdown",
                 )
             else:
@@ -588,8 +614,8 @@ async def _handle_status_query(
                     "⏳ Verification is still under review. Please try again later.\n\n"
                     "This usually takes 1-5 minutes.",
                 )
-            elif current_step == "error":
-                error_ids = data.get("errorIds", [])
+            elif current_step == "error" or BaseSheerIDVerifier._error_ids(data):
+                error_ids = BaseSheerIDVerifier._error_ids(data)
                 await _safe_edit_text(
                     processing_msg,
                     f"❌ Verification failed\n\n"

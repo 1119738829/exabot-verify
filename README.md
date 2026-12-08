@@ -492,6 +492,7 @@ ExaBot-verify/
 ├── military/               # ChatGPT Military module
 ├── scripts/                # Manual tooling (not used by the bot at runtime)
 │   ├── capsolver_smoke_test.py  # real API smoke test (costs provider balance)
+│   ├── captcha_diagnose.py      # offline CAPTCHA config/response diagnostic
 │   └── stars_smoke_test.py      # Telegram Stars pre-flight check (no API calls)
 ├── tests/                  # Test suite (unittest, no external services needed)
 └── utils/                  # Utility functions
@@ -531,6 +532,8 @@ ExaBot-verify/
 | `CAPTCHA_SOLVE_INTERVAL` | ❌ | Delay between solver polls in seconds (default: 2) |
 | `CAPTCHA_TASK_TYPE` | ❌ | `auto`, `hcaptcha`, `turnstile` or `recaptcha` (default: auto) |
 | `CAPTCHA_PAGE_ACTION` | ❌ | reCAPTCHA v3 action name sent to the solver (default: `verify`) |
+| `CAPTCHA_TASK_TYPE_<PLATFORM>` | ❌ | Per-platform CAPTCHA type override |
+| `CAPTCHA_PAGE_ACTION_<PLATFORM>` | ❌ | Per-platform reCAPTCHA action override |
 | `CAPSOLVER_API_BASE` | ❌ | Override the CapSolver API base URL (default: `https://api.capsolver.com`) |
 | `CAPTCHA_TASK_EXTRA` | ❌ | JSON object merged into every solver task, e.g. `{"isInvisible": true}` |
 | `SHEERID_CAPTCHA_SITEKEY` | ❌ | Site key used for automatic solving |
@@ -653,6 +656,8 @@ CAPTCHA_SERVICE_SPOTIFY=capsolver
 CAPTCHA_API_KEY_SPOTIFY=your_key_here
 SHEERID_CAPTCHA_SITEKEY_YOUTUBE=your_sitekey
 SHEERID_CAPTCHA_PAGE_URL_SPOTIFY=https://services.sheerid.com/verify/spotify-student/
+CAPTCHA_TASK_TYPE_SPOTIFY=turnstile
+CAPTCHA_PAGE_ACTION_SPOTIFY=submit
 ```
 
 **How it works:**
@@ -672,6 +677,55 @@ not hammered). Network errors, HTTP 429 and 5xx answers while polling are retrie
 3 times in a row (`max_transient_errors`) because the task was already paid for. A
 non-JSON answer, an unknown `status` or a `ready` status without a token is treated as a
 failure. Every failure returns `None`, so the caller refunds the user's credit.
+
+**A solver token is not a successful verification.** The solver and SheerID are two
+separate stages:
+
+1. `createTask` / `getTaskResult` returning `status=ready` only means the provider
+   produced a token. The bot logs `returned a solved token`, not `verification
+   succeeded`, and records the outcome in `solver.last_solve` (`status`,
+   `task_type`, `provider_status`, `task_id`, `error` - never the API key).
+2. SheerID validates that token when it receives the verification step. The bot only
+   treats the token as accepted after a SheerID response without a CAPTCHA error, and
+   treats the whole step as successful only when SheerID returns no `errorIds`.
+
+SheerID does not always answer CAPTCHA rejection with `currentStep == "error"`.
+The observed production failure keeps `currentStep` at `collectStudentPersonalInfo`
+and returns `errorIds: ["invalidCaptchaToken"]`:
+
+```json
+{
+  "verificationId": "6b17eb4346e74774b0ab26d0",
+  "currentStep": "collectStudentPersonalInfo",
+  "errorIds": ["invalidCaptchaToken"],
+  "submissionUrl": "https://services.sheerid.com/rest/v2/verification/6b17eb4346e74774b0ab26d0/step/collectStudentPersonalInfo"
+}
+```
+
+The base verifier therefore detects CAPTCHA errors from `errorIds` (case-insensitive)
+rather than `currentStep`. It logs `SheerID rejected the CAPTCHA token` together with
+the token source and solver state, retries once with a fresh token, and reports the
+step as failed if SheerID still rejects it. The handler then explains that the
+solver produced a token but SheerID rejected it, instead of claiming success.
+
+**Diagnose a failure without spending solver balance:**
+
+```bash
+# Effective per-platform settings, provider task name, key source, readiness
+python scripts/captcha_diagnose.py --platform spotify --check-config
+
+# Explain a saved SheerID response (the 400 body from the log)
+python scripts/captcha_diagnose.py --response response.json --http-status 400
+
+# Built-in regression check for the production failure shape
+python scripts/captcha_diagnose.py --self-test
+
+# Optionally call the real solver API (costs balance, token is never printed)
+python scripts/captcha_diagnose.py --platform spotify --solve
+```
+
+Exit codes: `0` = no CAPTCHA problem detected, `1` = not configured or SheerID
+rejected the token, `2` = invalid input.
 
 **Provider specific options:** `CAPTCHA_TASK_EXTRA` is a JSON object merged into every
 task payload (mandatory fields always win), e.g. `CAPTCHA_TASK_EXTRA={"isInvisible": true}`
