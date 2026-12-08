@@ -8,6 +8,7 @@ from typing import Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
+from utils import temp_email
 from utils.captcha_solver import CaptchaSolver
 from utils.verification_progress import report
 
@@ -102,6 +103,14 @@ class BaseSheerIDVerifier:
         # the step does.
         self._captcha_rejected = False
         self._rejection_details = {}
+        # Disposable inbox that receives SheerID's email-loop message. It is the
+        # only way to finish that step: the generated school address has no
+        # mailbox and SheerID refuses to cancel the loop.
+        self.inbox: Optional[temp_email.TempInbox] = None
+        # True once this run submitted the personal info. Only then can the
+        # inbox hold the message, because the mail goes to the address that was
+        # just submitted.
+        self._email_submitted_now = False
 
     @property
     def http_client(self) -> httpx.Client:
@@ -504,6 +513,59 @@ class BaseSheerIDVerifier:
             and data.get("currentStep") != "error"
         )
 
+    def prepare_email_inbox(
+        self, first_name: str = "", last_name: str = ""
+    ) -> Optional[str]:
+        """Open a real inbox and return its address, or None when unavailable.
+
+        The address is used as the verified email, so SheerID sends the loop
+        message to a mailbox the bot can read. When creation fails, ``None`` is
+        returned and the caller keeps its old generated address.
+        """
+        self.inbox = temp_email.create_inbox(first_name, last_name)
+        if not self.inbox:
+            return None
+        report("Opened a temporary mailbox for the SheerID email step.")
+        return self.inbox.address
+
+    def _complete_email_loop(self) -> Dict:
+        """Read SheerID's email and submit its token, like a human click.
+
+        The token from the message is posted to the documented
+        ``POST /step/emailLoop`` endpoint. When no message arrives, the old
+        cancel request is tried, so a program that allows the cancel still
+        finishes.
+        """
+        if self.inbox is not None:
+            report("Waiting for the SheerID email in the temporary inbox.")
+            token = self.inbox.wait_for_token()
+            if token:
+                report("SheerID email received; submitting its code.")
+                data, status = self._request(
+                    "POST", self._step_url("emailLoop"), {"emailToken": token}
+                )
+                current = data.get("currentStep") if isinstance(data, dict) else None
+                if self._step_succeeded(data, status) and current != "emailLoop":
+                    logger.info("Email loop completed; verification is at %s", current)
+                    return data
+                logger.warning(
+                    "SheerID refused the emailed token (HTTP %s, currentStep=%s, "
+                    "errorIds=%s)",
+                    status,
+                    current,
+                    ", ".join(self._error_ids(data)) or "none",
+                )
+                raise self._step_error(
+                    "Email loop code",
+                    data,
+                    status,
+                    reason="SheerID rejected the code from its own email",
+                )
+            logger.warning(
+                "No SheerID email arrived; falling back to the email-loop cancel"
+            )
+        return self._skip_email_loop()
+
     def _skip_email_loop(self) -> Dict:
         """Cancel SheerID's email loop so the upload step can start.
 
@@ -729,10 +791,12 @@ class BaseSheerIDVerifier:
             )
         payload, status = self._request("POST", self._step_url(collect_step), body)
         self._require_step_success(f"Step '{collect_step}'", payload, status)
+        self._email_submitted_now = True
         if payload.get("currentStep") == "emailLoop":
-            # Cancel the loop at once, while SheerID still has it open. A late
-            # cancel is refused with ``invalidStep`` and closes the session.
-            payload = self._skip_email_loop()
+            # The mail went to the address just submitted, so it can be read
+            # from the inbox and submitted. Without an inbox the old cancel is
+            # tried, while SheerID still has the loop open.
+            payload = self._complete_email_loop()
         return payload, status
 
     def _advance_to_document_upload(
@@ -763,7 +827,14 @@ class BaseSheerIDVerifier:
         current_step = state.get("currentStep")
         for _ in range(3):
             if current_step == "emailLoop":
-                data = self._skip_email_loop()
+                # Finish the loop through the inbox when this run submitted the
+                # address; a link that arrived already at the loop has no such
+                # inbox, so its cancel is the only option left.
+                data = (
+                    self._complete_email_loop()
+                    if self._email_submitted_now
+                    else self._skip_email_loop()
+                )
                 current_step = data.get("currentStep") or current_step
                 logger.info("Email loop skipped; verification is at %s", current_step)
                 continue

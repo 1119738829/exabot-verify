@@ -75,7 +75,9 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             org = config.MILITARY_ORGANIZATIONS[org_id]
 
             if not email:
-                email = generate_email(org["name"].lower().replace(" ", ""))
+                email = self.prepare_email_inbox(
+                    first_name, last_name
+                ) or generate_email(org["name"].lower().replace(" ", ""))
 
             if not birth_date:
                 birth_date = generate_birth_date()

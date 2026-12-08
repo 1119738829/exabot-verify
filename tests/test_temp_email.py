@@ -1,0 +1,205 @@
+"""Tests for the temporary inbox that finishes SheerID's email loop."""
+import unittest
+from unittest import mock
+
+from utils import temp_email
+from utils.sheerid_base import BaseSheerIDVerifier, SheerIDStepError
+
+VERIFICATION_ID = "6b1872aa084e8d6f2a09343e"
+PROGRAM_ID = "67c8c14f5f17a83b745e3f82"
+
+
+class FakeResponse:
+    def __init__(self, data):
+        self._data = data
+
+    def raise_for_status(self):
+        return None
+
+    def json(self):
+        return self._data
+
+
+class FakeClient:
+    """Minimal stand-in for httpx.Client used by the Guerrilla Mail inbox."""
+
+    def __init__(self, payloads):
+        self.payloads = list(payloads)
+        self.requests = []
+
+    def get(self, url, params=None):
+        self.requests.append(params or {})
+        return FakeResponse(self.payloads.pop(0))
+
+
+class TokenParsingTests(unittest.TestCase):
+    def test_token_from_the_emailed_link(self):
+        body = (
+            "Verify your status: "
+            "https://services.sheerid.com/verify/%s/?emailToken=98f7a6b5 "
+            "Open this link to continue." % PROGRAM_ID
+        )
+        self.assertEqual(temp_email.extract_email_token(body), "98f7a6b5")
+
+    def test_token_from_a_plain_code(self):
+        self.assertEqual(
+            temp_email.extract_email_token("Your SheerID code is 123456"),
+            "123456",
+        )
+
+    def test_no_token(self):
+        self.assertIsNone(temp_email.extract_email_token("no code here"))
+        self.assertIsNone(temp_email.extract_email_token(""))
+
+
+class GuerrillaInboxTests(unittest.TestCase):
+    def test_message_body_carries_the_token(self):
+        client = FakeClient(
+            [
+                {
+                    "count": "1",
+                    "list": [
+                        {
+                            "mail_id": 2,
+                            "mail_from": "verify@sheerid.com",
+                            "mail_subject": "Complete your SheerID verification",
+                            "mail_body": (
+                                "Open https://services.sheerid.com/verify/%s/"
+                                "?emailToken=abc123def456 to finish" % PROGRAM_ID
+                            ),
+                        }
+                    ],
+                }
+            ]
+        )
+        inbox = temp_email.GuerrillaMailInbox("jordan.lee482@sharklasers.com", "sid", client)
+        token = inbox.wait_for_token(timeout=1, interval=0)
+        self.assertEqual(token, "abc123def456")
+        self.assertEqual(client.requests[0]["f"], "check_email")
+
+    def test_unrelated_mail_is_ignored(self):
+        client = FakeClient(
+            [
+                {
+                    "count": "1",
+                    "list": [
+                        {
+                            "mail_id": 1,
+                            "mail_from": "news@example.com",
+                            "mail_subject": "Weekly news",
+                            "mail_body": "Nothing to do with verification",
+                        }
+                    ],
+                }
+            ]
+        )
+        inbox = temp_email.GuerrillaMailInbox("a@sharklasers.com", "sid", client)
+        self.assertIsNone(inbox.wait_for_token(timeout=0, interval=0))
+
+    def test_create_inbox_returns_none_when_disabled(self):
+        with mock.patch.dict("os.environ", {"TEMP_EMAIL_ENABLED": "0"}):
+            self.assertIsNone(temp_email.create_inbox("A", "B"))
+
+
+class EmailLoopCompletionTests(unittest.TestCase):
+    def _verifier(self):
+        verifier = BaseSheerIDVerifier(
+            verification_id=VERIFICATION_ID, program_id=PROGRAM_ID
+        )
+        verifier._http_client.close = lambda: None
+        return verifier
+
+    def test_emailed_token_is_submitted(self):
+        verifier = self._verifier()
+        verifier.inbox = mock.Mock()
+        verifier.inbox.wait_for_token.return_value = "987654"
+        calls = []
+
+        def fake_request(method, url, body=None, timeout=None):
+            calls.append((method, url, body))
+            return (
+                {"verificationId": VERIFICATION_ID, "currentStep": "docUpload", "errorIds": []},
+                200,
+            )
+
+        verifier._request = fake_request
+        data = verifier._complete_email_loop()
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertEqual(calls, [
+            (
+                "POST",
+                f"https://services.sheerid.com/rest/v2/verification/{VERIFICATION_ID}"
+                "/step/emailLoop",
+                {"emailToken": "987654"},
+            )
+        ])
+
+    def test_no_message_falls_back_to_the_cancel(self):
+        verifier = self._verifier()
+        verifier.inbox = mock.Mock()
+        verifier.inbox.wait_for_token.return_value = None
+        verifier._skip_email_loop = mock.Mock(return_value={"currentStep": "docUpload"})
+        verifier._complete_email_loop()
+        verifier._skip_email_loop.assert_called_once_with()
+
+    def test_rejected_token_reports_the_reason(self):
+        verifier = self._verifier()
+        verifier.inbox = mock.Mock()
+        verifier.inbox.wait_for_token.return_value = "000000"
+
+        def fake_request(method, url, body=None, timeout=None):
+            return (
+                {
+                    "verificationId": VERIFICATION_ID,
+                    "currentStep": "error",
+                    "errorIds": ["invalidEmailLoopToken"],
+                },
+                400,
+            )
+
+        verifier._request = fake_request
+        with self.assertRaises(SheerIDStepError) as caught:
+            verifier._complete_email_loop()
+        self.assertIn("invalidEmailLoopToken", str(caught.exception))
+        self.assertEqual(caught.exception.http_status, 400)
+
+    def test_collect_step_uses_the_inbox(self):
+        verifier = self._verifier()
+        verifier._email_submitted_now = False
+        verifier._verification_state = lambda: (
+            {"verificationId": VERIFICATION_ID, "currentStep": "collectStudentPersonalInfo", "errorIds": []},
+            200,
+        )
+        verifier._request = lambda *args, **kwargs: (
+            {"verificationId": VERIFICATION_ID, "currentStep": "emailLoop", "errorIds": []},
+            200,
+        )
+        verifier._complete_email_loop = mock.Mock(
+            return_value={"verificationId": VERIFICATION_ID, "currentStep": "docUpload"}
+        )
+        verifier._skip_email_loop = mock.Mock()
+
+        data, _ = verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        verifier._complete_email_loop.assert_called_once_with()
+        verifier._skip_email_loop.assert_not_called()
+
+    def test_link_already_at_the_loop_still_cancels(self):
+        verifier = self._verifier()
+        verifier._verification_state = lambda: (
+            {"verificationId": VERIFICATION_ID, "currentStep": "emailLoop", "errorIds": []},
+            200,
+        )
+        verifier._skip_email_loop = mock.Mock(return_value={"currentStep": "docUpload"})
+        verifier._complete_email_loop = mock.Mock()
+
+        data, _ = verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        verifier._skip_email_loop.assert_called_once_with()
+        verifier._complete_email_loop.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

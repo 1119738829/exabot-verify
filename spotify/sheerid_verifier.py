@@ -67,7 +67,9 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             school = config.SCHOOLS[school_id]
 
             if not email:
-                email = generate_psu_email(first_name, last_name)
+                email = self.prepare_email_inbox(
+                    first_name, last_name
+                ) or generate_psu_email(first_name, last_name)
             if not birth_date:
                 birth_date = generate_birth_date()
 

@@ -1,0 +1,310 @@
+"""Disposable inboxes that let the bot finish SheerID's email loop alone.
+
+SheerID's ``emailLoop`` step sends a token to the address that was submitted in
+the personal-info step. The generated school address (``name@psu.edu``) has no
+mailbox, so that message can never be read, and SheerID refuses to cancel the
+step (``invalidStep``). The only way to finish the flow is to read the message.
+
+This module opens a real inbox through a public disposable-mail API (no account
+and no key), waits for the SheerID message and returns the token it contains.
+A human click on the link and this token do the same thing.
+
+Supported providers: ``guerrilla`` (default) and ``mailtm``.
+
+Environment:
+
+* ``TEMP_EMAIL_ENABLED`` - ``0`` disables the inbox and keeps the old school
+  address behaviour (default ``1``).
+* ``TEMP_EMAIL_PROVIDER`` - ``guerrilla`` or ``mailtm``.
+* ``TEMP_EMAIL_TIMEOUT`` - seconds to wait for the SheerID message (default 180).
+* ``TEMP_EMAIL_POLL`` - seconds between inbox checks (default 5).
+"""
+import logging
+import os
+import random
+import re
+import string
+import time
+from typing import Dict, List, Optional
+
+import httpx
+
+logger = logging.getLogger(__name__)
+
+GUERRILLA_API = "https://api.guerrillamail.com/ajax.php"
+MAILTM_API = "https://api.mail.tm"
+BROWSER_UA = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
+
+# The SheerID mail carries a link that ends with ``?emailToken=<token>``.
+TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")
+# Some messages show the six digit code only.
+CODE_ONLY = re.compile(r"\b(\d{6})\b")
+
+DEFAULT_TIMEOUT = 180.0
+DEFAULT_POLL = 5.0
+
+
+def is_enabled() -> bool:
+    """Return True when a disposable inbox should be used."""
+    value = (os.getenv("TEMP_EMAIL_ENABLED") or "1").strip().lower()
+    return value not in ("0", "false", "no", "off")
+
+
+def provider_name() -> str:
+    """Return the configured provider (``guerrilla`` or ``mailtm``)."""
+    value = (os.getenv("TEMP_EMAIL_PROVIDER") or "guerrilla").strip().lower()
+    return value if value in ("guerrilla", "mailtm") else "guerrilla"
+
+
+def _timeout() -> float:
+    try:
+        return float(os.getenv("TEMP_EMAIL_TIMEOUT") or DEFAULT_TIMEOUT)
+    except ValueError:
+        return DEFAULT_TIMEOUT
+
+
+def _poll_interval() -> float:
+    try:
+        return float(os.getenv("TEMP_EMAIL_POLL") or DEFAULT_POLL)
+    except ValueError:
+        return DEFAULT_POLL
+
+
+def extract_email_token(text: str) -> Optional[str]:
+    """Return the SheerID email token inside ``text``, or None.
+
+    The token is taken from the ``emailToken=`` link first, because that is the
+    exact value the verification expects. A six digit code is used only when the
+    message shows no link.
+    """
+    if not text:
+        return None
+    match = TOKEN_IN_LINK.search(text)
+    if match:
+        return match.group(1)
+    match = CODE_ONLY.search(text)
+    if match:
+        return match.group(1)
+    return None
+
+
+class TempInbox:
+    """A public mailbox that the verification can read its email from."""
+
+    provider = "generic"
+
+    def __init__(self, address: str):
+        self.address = address
+        self.last_error = ""
+        self.created_at = time.time()
+
+    # -- provider hooks -------------------------------------------------
+    def _messages(self) -> List[Dict]:
+        raise NotImplementedError
+
+    # -- shared logic ---------------------------------------------------
+    def _sheerid_texts(self) -> List[str]:
+        """Return the text of the messages that look like a SheerID mail."""
+        texts: List[str] = []
+        for message in self._messages():
+            sender = str(message.get("sender") or "").lower()
+            subject = str(message.get("subject") or "")
+            body = str(message.get("body") or "")
+            haystack = f"{sender} {subject} {body}".lower()
+            if "sheerid" not in haystack and "emailtoken" not in haystack:
+                continue
+            texts.append(f"{subject}\n{body}")
+        return texts
+
+    def wait_for_token(
+        self,
+        timeout: Optional[float] = None,
+        interval: Optional[float] = None,
+    ) -> Optional[str]:
+        """Wait for the SheerID mail and return its token, or None on timeout."""
+        timeout = _timeout() if timeout is None else timeout
+        interval = _poll_interval() if interval is None else interval
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                for text in self._sheerid_texts():
+                    token = extract_email_token(text)
+                    if token:
+                        logger.info(
+                            "SheerID email found in the temporary inbox (%s)",
+                            self.provider,
+                        )
+                        return token
+            except Exception as exc:  # network hiccup: keep waiting
+                self.last_error = f"{type(exc).__name__}: {exc}"
+                logger.warning("Temporary inbox check failed: %s", self.last_error)
+            if time.monotonic() >= deadline:
+                logger.warning(
+                    "No SheerID email arrived in %s seconds (%s)",
+                    int(timeout),
+                    self.provider,
+                )
+                return None
+            time.sleep(interval)
+
+
+class GuerrillaMailInbox(TempInbox):
+    """Inbox from Guerrilla Mail (free, no account, unknown address allowed)."""
+
+    provider = "guerrilla"
+
+    def __init__(self, address: str, sid_token: str, client: httpx.Client):
+        super().__init__(address)
+        self._sid = sid_token
+        self._client = client
+        self._seen: set = set()
+
+    @classmethod
+    def create(cls, first_name: str = "", last_name: str = "") -> "GuerrillaMailInbox":
+        client = httpx.Client(timeout=30.0, headers={"User-Agent": BROWSER_UA})
+        data = cls._call(client, f="get_email_address", site="sharklasers.com")
+        sid = data.get("sid_token")
+        address = data.get("email_addr")
+        if not sid or not address:
+            client.close()
+            raise RuntimeError("Guerrilla Mail did not return an address")
+        inbox = cls(address, sid, client)
+        local_part = cls._local_part(first_name, last_name)
+        if local_part:
+            try:
+                updated = cls._call(
+                    client, f="set_email_user", email_user=local_part, sid_token=sid
+                )
+                if updated.get("email_addr"):
+                    inbox.address = updated["email_addr"]
+            except Exception as exc:
+                logger.info("Keeping the random inbox address (%s)", exc)
+        logger.info("Temporary inbox ready: %s", inbox.address)
+        return inbox
+
+    @staticmethod
+    def _local_part(first_name: str, last_name: str) -> str:
+        first = (first_name or "").strip().lower()
+        last = (last_name or "").strip().lower()
+        digits = "".join(random.choice(string.digits) for _ in range(3))
+        if first and last:
+            return f"{first}.{last}{digits}"
+        return "user" + "".join(random.choice(string.digits) for _ in range(6))
+
+    @staticmethod
+    def _call(client: httpx.Client, **params) -> Dict:
+        params.setdefault("lang", "en")
+        response = client.get(GUERRILLA_API, params=params)
+        response.raise_for_status()
+        data = response.json()
+        return data if isinstance(data, dict) else {}
+
+    def _messages(self) -> List[Dict]:
+        data = self._call(self._client, f="check_email", seq="0", sid_token=self._sid)
+        messages: List[Dict] = []
+        for item in data.get("list") or []:
+            mail_id = item.get("mail_id")
+            if mail_id in self._seen:
+                continue
+            self._seen.add(mail_id)
+            messages.append(
+                {
+                    "sender": item.get("mail_from") or "",
+                    "subject": item.get("mail_subject") or "",
+                    "body": item.get("mail_body") or item.get("mail_excerpt") or "",
+                }
+            )
+        return messages
+
+
+class MailTmInbox(TempInbox):
+    """Inbox from mail.tm (free account created on the fly)."""
+
+    provider = "mailtm"
+
+    def __init__(self, address: str, password: str, token: str, client: httpx.Client):
+        super().__init__(address)
+        self._password = password
+        self._token = token
+        self._client = client
+        self._seen: set = set()
+
+    @classmethod
+    def create(cls, first_name: str = "", last_name: str = "") -> "MailTmInbox":
+        client = httpx.Client(timeout=30.0, headers={"User-Agent": BROWSER_UA})
+        domains = client.get(f"{MAILTM_API}/domains").json()
+        domain = ""
+        if isinstance(domains, list) and domains:
+            domain = str(domains[0].get("domain") or "")
+        if not domain:
+            client.close()
+            raise RuntimeError("mail.tm returned no domain")
+        local_part = GuerrillaMailInbox._local_part(first_name, last_name)
+        address = f"{local_part}@{domain}"
+        password = "".join(
+            random.choice(string.ascii_letters + string.digits) for _ in range(16)
+        )
+        created = client.post(
+            f"{MAILTM_API}/accounts", json={"address": address, "password": password}
+        )
+        if created.status_code not in (200, 201):
+            client.close()
+            raise RuntimeError(
+                f"mail.tm refused the account (HTTP {created.status_code})"
+            )
+        token_response = client.post(
+            f"{MAILTM_API}/token", json={"address": address, "password": password}
+        )
+        token = (token_response.json() or {}).get("token") if token_response.status_code == 200 else ""
+        if not token:
+            client.close()
+            raise RuntimeError("mail.tm did not return a token")
+        logger.info("Temporary inbox ready: %s", address)
+        return cls(address, password, token, client)
+
+    def _messages(self) -> List[Dict]:
+        headers = {"Authorization": f"Bearer {self._token}"}
+        listing = self._client.get(f"{MAILTM_API}/messages", headers=headers)
+        listing.raise_for_status()
+        payload = listing.json()
+        items = payload.get("hydra:member") if isinstance(payload, dict) else payload
+        messages: List[Dict] = []
+        for item in items or []:
+            message_id = item.get("id")
+            if not message_id or message_id in self._seen:
+                continue
+            detail = self._client.get(
+                f"{MAILTM_API}/messages/{message_id}", headers=headers
+            )
+            detail.raise_for_status()
+            data = detail.json() or {}
+            self._seen.add(message_id)
+            messages.append(
+                {
+                    "sender": ((data.get("from") or {}).get("address") or ""),
+                    "subject": data.get("subject") or "",
+                    "body": data.get("text") or data.get("html") or "",
+                }
+            )
+        return messages
+
+
+def create_inbox(
+    first_name: str = "", last_name: str = "", provider: Optional[str] = None
+) -> Optional[TempInbox]:
+    """Create a disposable inbox, or return None when it is disabled or fails."""
+    if not is_enabled():
+        return None
+    name = (provider or provider_name()).strip().lower()
+    order = [name] + [candidate for candidate in ("guerrilla", "mailtm") if candidate != name]
+    for candidate in order:
+        try:
+            if candidate == "mailtm":
+                return MailTmInbox.create(first_name, last_name)
+            return GuerrillaMailInbox.create(first_name, last_name)
+        except Exception as exc:
+            logger.warning("Temporary inbox (%s) failed: %s", candidate, exc)
+    return None
