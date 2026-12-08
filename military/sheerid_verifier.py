@@ -229,8 +229,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 raise Exception("S3 upload failed")
             logger.info("Military ID uploaded successfully")
 
-            step6_data, _ = self._request(
-                "POST",
+            step6_data = self._finish_submission(
                 (
                     f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
                     f"{self.verification_id}/step/completeDocUpload"
@@ -239,18 +238,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             logger.info(
                 "Document submission completed: %s", step6_data.get("currentStep")
             )
-            final_status = step6_data
-
-            return {
-                "success": True,
-                "pending": True,
-                "message": "Document submitted, awaiting review",
-                "verification_id": self.verification_id,
-                "redirect_url": final_status.get("redirectUrl")
-                if isinstance(final_status, dict)
-                else None,
-                "status": final_status,
-            }
+            return self._submission_result(step6_data)
 
         except Exception as e:
             logger.error("Verification failed: %s", e)

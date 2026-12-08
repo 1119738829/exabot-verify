@@ -190,8 +190,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 raise Exception("S3 upload failed")
             logger.info("Student ID uploaded successfully")
 
-            step6_data, _ = self._request(
-                "POST",
+            step6_data = self._finish_submission(
                 (
                     f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
                     f"{self.verification_id}/step/completeDocUpload"
@@ -202,19 +201,10 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             )
             final_status = step6_data
 
-            result = {
-                "success": True,
-                "pending": True,
-                "message": "Document submitted, awaiting review",
-                "verification_id": self.verification_id,
-                "redirect_url": final_status.get("redirectUrl")
-                if isinstance(final_status, dict)
-                else None,
-                "status": final_status,
-            }
+            result = self._submission_result(final_status)
 
             # Optional: poll SheerID for final result
-            if poll_for_result:
+            if poll_for_result and result["pending"]:
                 logger.info("Polling for verification result (max %ds)...", max_poll_wait)
                 polled = self._poll_for_result(max_poll_wait, poll_interval)
                 if polled:
@@ -249,7 +239,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     current_step = status_data.get("currentStep")
                     reward_code = self.extract_reward_code(status_data)
 
-                    if current_step == "success":
+                    if current_step == "success" and not self._error_ids(status_data):
                         return {
                             "success": True,
                             "pending": False,

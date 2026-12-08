@@ -265,8 +265,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     raise Exception(f"S3 upload failed: {asset['file_name']}")
                 logger.info("Uploaded %s", asset["file_name"])
 
-            step6_data, _ = self._request(
-                "POST",
+            step6_data = self._finish_submission(
                 (
                     f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
                     f"{self.verification_id}/step/completeDocUpload"
@@ -277,10 +276,15 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             )
 
             # Fetch final status (includes rewardCode)
-            final_status, _ = self._request(
+            final_status, status_code = self._request(
                 "GET",
                 f"{config.MY_SHEERID_URL}/rest/v2/verification/{self.verification_id}",
             )
+            self._check_step_error(final_status, "Review status")
+            if status_code != 200 or not isinstance(final_status, dict):
+                # The status lookup did not confirm a new state. Keep the last
+                # confirmed submission response rather than trusting an error body.
+                final_status = step6_data
             reward_code = None
             if isinstance(final_status, dict):
                 reward_code = final_status.get("rewardCode") or (

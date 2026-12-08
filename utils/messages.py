@@ -129,8 +129,7 @@ def get_verify_usage_message(command: str, service_name: str) -> str:
         "2. Start the verification flow\n"
         "3. Copy the full URL from your browser address bar\n"
         f"4. Submit it with {command}\n\n"
-        "CAPTCHA Token (required since SheerID 2026 update):\n"
-        "If you receive 'invalidCaptchaToken' error, solve the CAPTCHA in your browser,\n"
-        "extract the token from DevTools → Network tab, and pass it as the second argument:\n"
+        "A CAPTCHA rejection stops the attempt. Continue on the official verification page;\n"
+        "do not copy or reuse a token from a submitted request. Authorized test input:\n"
         f"{command} <verification_url> <captcha_token>"
     )
