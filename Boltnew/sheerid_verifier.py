@@ -227,51 +227,24 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
             # Step 4: Request upload URLs and upload documents
             logger.info("Step 4/5: Requesting upload URLs...")
-            step4_body = {
-                "files": [
-                    {
-                        "fileName": asset["file_name"],
-                        "mimeType": "image/png",
-                        "fileSize": len(asset["data"]),
-                    }
-                    for asset in assets
-                ]
-            }
-            step4_data, step4_status = self._request(
-                "POST",
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/docUpload"
-                ),
-                step4_body,
-            )
-            if (
-                step4_status != 200
-                or not isinstance(step4_data, dict)
-                or not step4_data.get("documents")
-            ):
-                raise Exception(f"Failed to obtain upload URLs: {step4_data}")
+            current_step = self._advance_to_document_upload(current_step)
+            if current_step in ("pending", "success"):
+                return self._submission_result({"currentStep": current_step})
 
-            documents = step4_data["documents"]
-            if len(documents) != len(assets):
-                raise Exception(
-                    "Number of returned upload tasks does not match file count"
+            step4_files = [
+                self._document_descriptor(
+                    asset["file_name"], "image/png", asset["data"]
                 )
-
-            for doc, asset in zip(documents, assets):
-                upload_url = doc.get("uploadUrl")
-                if not upload_url:
-                    raise Exception("Missing upload URL")
-                if not self._upload_to_s3(upload_url, asset["data"], "image/png"):
-                    raise Exception(f"S3 upload failed: {asset['file_name']}")
+                for asset in assets
+            ]
+            documents, submission_url = self._initiate_document_upload(step4_files)
+            self._upload_documents(
+                documents, [asset["data"] for asset in assets]
+            )
+            for asset in assets:
                 logger.info("Uploaded %s", asset["file_name"])
 
-            step6_data = self._finish_submission(
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/completeDocUpload"
-                ),
-            )
+            step6_data = self._complete_document_upload(submission_url)
             logger.info(
                 "Document submission completed: %s", step6_data.get("currentStep")
             )

@@ -204,38 +204,22 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
             # Step 4: Upload document and complete
             logger.info("Step 4/4: Requesting upload URL and submitting document...")
-            step4_body = {
-                "files": [
-                    {
-                        "fileName": "military_id.png",
-                        "mimeType": "image/png",
-                        "fileSize": file_size,
-                    }
-                ]
-            }
-            step4_data, step4_status = self._request(
-                "POST",
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/docUpload"
-                ),
-                step4_body,
-            )
-            if not step4_data.get("documents"):
-                raise Exception("Failed to obtain upload URL")
+            current_step = self._advance_to_document_upload(current_step)
+            if current_step in ("pending", "success"):
+                return self._submission_result({"currentStep": current_step})
 
-            upload_url = step4_data["documents"][0]["uploadUrl"]
+            documents, submission_url = self._initiate_document_upload(
+                [
+                    self._document_descriptor(
+                        "military_id.png", "image/png", img_data
+                    )
+                ]
+            )
             logger.info("Upload URL obtained successfully")
-            if not self._upload_to_s3(upload_url, img_data, "image/png"):
-                raise Exception("S3 upload failed")
+            self._upload_documents(documents, [img_data])
             logger.info("Military ID uploaded successfully")
 
-            step6_data = self._finish_submission(
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/completeDocUpload"
-                ),
-            )
+            step6_data = self._complete_document_upload(submission_url)
             logger.info(
                 "Document submission completed: %s", step6_data.get("currentStep")
             )

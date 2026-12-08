@@ -96,6 +96,30 @@ def _captcha_failure_message(result: dict) -> str:
     )
 
 
+def _step_failure_message(result: dict) -> str:
+    """Name the SheerID step that failed and the evidence it returned."""
+    details = result.get("step_error") or {}
+    step = details.get("step") or "SheerID step"
+    status = details.get("http_status")
+    current = details.get("current_step") or "unknown"
+    error_ids = ", ".join(details.get("error_ids") or []) or "none"
+    lines = [
+        f"❌ {step} failed",
+        f"HTTP status: {status if status is not None else 'unknown'}",
+        f"Step reported by SheerID: {current}",
+        f"errorIds: {error_ids}",
+    ]
+    if details.get("system_error_message"):
+        lines.append(f"Details: {details['system_error_message']}")
+    lines += [
+        "",
+        "No automatic retry was made.",
+        "",
+        f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee.",
+    ]
+    return "\n".join(lines)
+
+
 def _captcha_problem(result: dict) -> bool:
     """Return True when the result describes a SheerID CAPTCHA rejection."""
     if "captcha_rejected" in result:
@@ -187,6 +211,11 @@ async def _handle_standard_verification(
                 await _safe_edit_text(
                     processing_msg,
                     _captcha_failure_message(result),
+                )
+            elif result.get("step_error"):
+                await _safe_edit_text(
+                    processing_msg,
+                    _step_failure_message(result),
                 )
             else:
                 await _safe_edit_text(
@@ -291,6 +320,11 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
                 await _safe_edit_text(
                     processing_msg,
                     _captcha_failure_message(result),
+                )
+            elif result.get("step_error"):
+                await _safe_edit_text(
+                    processing_msg,
+                    _step_failure_message(result),
                 )
             else:
                 await _safe_edit_text(
@@ -501,6 +535,11 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
                 await _safe_edit_text(
                     processing_msg,
                     _captcha_failure_message(result),
+                )
+            elif result.get("step_error"):
+                await _safe_edit_text(
+                    processing_msg,
+                    _step_failure_message(result),
                 )
             else:
                 await _safe_edit_text(

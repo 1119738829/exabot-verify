@@ -344,7 +344,21 @@ class VerifierSolverIntegrationTests(LocalCapSolverServerMixin, unittest.TestCas
             if url.endswith("/step/collectStudentPersonalInfo"):
                 return {"currentStep": "docUpload"}, 200
             if url.endswith("/step/docUpload"):
-                return {"documents": [{"uploadUrl": "https://s3.example/upload"}]}, 200
+                return {
+                    "currentStep": "docUpload",
+                    "documents": [
+                        {
+                            "documentId": "doc-1",
+                            "status": "PENDING",
+                            "mimeType": "image/png",
+                            "fileSize": len(b"\x89PNG fake"),
+                            "uploadUrl": "https://s3.example/upload",
+                        }
+                    ],
+                    "submissionUrl": (
+                        "/rest/v2/verification/6929436b50d7dc18638890d0/step/completeDocUpload"
+                    ),
+                }, 200
             return {"currentStep": "pending"}, 200
 
         try:
