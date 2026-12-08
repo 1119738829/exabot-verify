@@ -43,7 +43,7 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - 👥 **Management Features**: Complete user management and credit management system
 - 🔐 **CAPTCHA Support**: Manual token or automatic solving (CapSolver, 2captcha, Anti-Captcha, CapMonster) for the SheerID 2026 API
 - 🧩 **Per-platform program IDs**: every platform has its own configurable SheerID `programId` (.env or live admin command)
-- 🔁 **Automatic CAPTCHA retry**: a rejected token is re-solved once and the request is retried
+- **CAPTCHA spending limit**: at most one provider task per invocation; a rejection never triggers a second purchase or resubmission
 - 🔄 **Graceful Shutdown**: Clean shutdown on SIGINT/SIGTERM signals
 - 📊 **Connection Pooling**: MySQL connection pool for better performance
 - 🧩 **Modular Design**: Shared base class for all verification modules
@@ -112,8 +112,7 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 - **Live program ID management** - `/programs`, `/setprogram`, `/resetprogram` admin
   commands (changes apply instantly, no restart)
 - **Health monitoring** - `/health` reports database, CAPTCHA and concurrency state
-- **Automatic CAPTCHA retry** - a rejected token is re-solved once and the request is
-  retried automatically
+- **Automatic CAPTCHA retry** was introduced in this release and has since been removed to prevent duplicate provider charges.
 - **Per-platform CAPTCHA settings** - service, API key, site key and page URL can differ
   per platform
 - **Concurrency tuning** - `VERIFY_MAX_CONCURRENCY` and `VERIFY_CONCURRENCY_<TYPE>`
@@ -583,16 +582,11 @@ REGISTER_REWARD = 1    # Registration bonus
 
 ### 🔐 CAPTCHA Token (SheerID 2026 Update)
 
-SheerID now requires a **CAPTCHA token** (hCaptcha / Cloudflare Turnstile) for the `collectStudentPersonalInfo` step. If you receive `invalidCaptchaToken` error, you must provide a valid token.
-
-**How to obtain the CAPTCHA token:**
-
-1. Open the SheerID verification page in your browser (Chrome/Edge/Firefox)
-2. Press **F12** to open DevTools → **Network** tab
-3. Start the verification flow and solve the CAPTCHA challenge manually
-4. Find the POST request to `services.sheerid.com/.../step/collectStudentPersonalInfo`
-5. Look for `captchaToken` in the request body/JSON payload
-6. Copy the token value
+`invalidCaptchaToken` during `collectStudentPersonalInfo` is a rejection by
+SheerID, not a solver timeout or an explanation of the underlying reason.
+For real verification use the official hosted page. Do not extract a token
+from a submitted browser request and send it again. Manual-token inputs are
+for program-authorized integrations and test fixtures only.
 
 **Usage with the bot:**
 
@@ -663,10 +657,14 @@ CAPTCHA_PAGE_ACTION_SPOTIFY=submit
 **How it works:**
 - If a user provides a manual CAPTCHA token as the 2nd argument, it is used directly.
 - If no manual token is provided, the bot attempts automatic solving via the configured service.
-- When SheerID rejects a token (`invalidCaptchaToken`), the bot solves a **new** token
-  once and retries the request automatically.
+- A SheerID rejection (`invalidCaptchaToken`) stops the attempt. No replacement
+  task is purchased. Polling the original task is not another task. Starting a
+  new command can incur another charge.
 - Automatic solving typically takes 30-120 seconds.
-- Credits are refunded if CAPTCHA solving fails.
+- Bot credits are separate from provider fees. A bot refund does not refund a
+  solver task. The verification log records CapSolver create requests, task ID
+  if known, and numeric provider-reported cost if available. Missing cost means
+  unknown (not zero); use the provider's billing record for settlement.
 - API keys are only read from the environment: they are never written to the database,
   never printed in logs and never echoed back to Telegram users (`/programs` only reports
   `api key: set|missing`).
@@ -685,9 +683,10 @@ separate stages:
    produced a token. The bot logs `returned a solved token`, not `verification
    succeeded`, and records the outcome in `solver.last_solve` (`status`,
    `task_type`, `provider_status`, `task_id`, `error` - never the API key).
-2. SheerID validates that token when it receives the verification step. The bot only
-   treats the token as accepted after a SheerID response without a CAPTCHA error, and
-   treats the whole step as successful only when SheerID returns no `errorIds`.
+2. The verifier infers acceptance of the submitted step only from an error-free
+   2xx SheerID response advancing to a recognized next step. This is not proof
+   of eligibility. Document submission requires confirmation; `pending` is not
+   approval, and only `success` confirms final approval.
 
 SheerID does not always answer CAPTCHA rejection with `currentStep == "error"`.
 The observed production failure keeps `currentStep` at `collectStudentPersonalInfo`
@@ -703,10 +702,9 @@ and returns `errorIds: ["invalidCaptchaToken"]`:
 ```
 
 The base verifier therefore detects CAPTCHA errors from `errorIds` (case-insensitive)
-rather than `currentStep`. It logs `SheerID rejected the CAPTCHA token` together with
-the token source and solver state, retries once with a fresh token, and reports the
-step as failed if SheerID still rejects it. The handler then explains that the
-solver produced a token but SheerID rejected it, instead of claiming success.
+rather than `currentStep`. It reports the rejection with the token source and
+solver state for this invocation and stops without retrying. For the incident
+findings and validation limits, see [the CAPTCHA review](docs/captcha-review.md).
 
 **Diagnose a failure without spending solver balance:**
 

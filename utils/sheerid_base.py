@@ -6,6 +6,7 @@ from typing import Dict, Optional, Tuple
 import httpx
 
 from utils.captcha_solver import CaptchaSolver
+from utils.verification_progress import report
 
 logger = logging.getLogger(__name__)
 
@@ -33,14 +34,16 @@ class BaseSheerIDVerifier:
         self._closed = False
         # Whether the current token came from the user (manual) or a solver
         self._manual_captcha_token = False
-        # A rejected token is retried at most once with a freshly solved token
-        self._captcha_retry_used = False
+        self._solve_attempted = False
+        self._captcha_submission_started = False
+        self._solver_state = {}
         # Updated from the actual SheerID response, never from the solver
         self._captcha_accepted_by_sheerid: Optional[bool] = None
         # Whether the most recent SheerID response rejected the CAPTCHA token.
         # A solver returning a token does not clear this: only SheerID accepting
         # the step does.
         self._captcha_rejected = False
+        self._rejection_details = {}
 
     @property
     def http_client(self) -> httpx.Client:
@@ -92,9 +95,20 @@ class BaseSheerIDVerifier:
             # Token already available, skip auto-solve
             return True
 
+        if self._solve_attempted:
+            return False
+        self._solve_attempted = True
         logger.info("Attempting automatic CAPTCHA solving...")
         token = self.captcha_solver.solve_hcaptcha(page_url=page_url)
+        self._solver_state = dict(getattr(self.captcha_solver, "last_solve", {}) or {})
+        if self._solver_state.get("create_requests"):
+            logger.info(
+                "CapSolver attempt: create_requests=%s task_id=%s status=%s reported_cost=%s",
+                self._solver_state["create_requests"], self._solver_state.get("task_id") or "unknown",
+                self._solver_state.get("status"), self._solver_state.get("cost") or "unknown",
+            )
         if token:
+            report("CAPTCHA provider returned a token. SheerID has not validated it.")
             self.captcha_token = token
             self._manual_captcha_token = False
             logger.info(
@@ -102,9 +116,7 @@ class BaseSheerIDVerifier:
                 "- this only means the solver produced a token, NOT that SheerID "
                 "accepted it",
                 getattr(self.captcha_solver, "service", "solver"),
-                (getattr(self.captcha_solver, "last_solve", {}) or {}).get(
-                    "task_type", "unknown"
-                ),
+                self._solver_state.get("task_type", "unknown"),
             )
             return True
         else:
@@ -112,13 +124,8 @@ class BaseSheerIDVerifier:
                 "Automatic CAPTCHA solving failed (solver=%s, last_status=%s, "
                 "error=%s)",
                 getattr(self.captcha_solver, "service", "solver"),
-                (getattr(self.captcha_solver, "last_solve", {}) or {}).get(
-                    "status", "unknown"
-                ),
-                (getattr(self.captcha_solver, "last_solve", {}) or {}).get(
-                    "error", ""
-                )
-                or "none",
+                self._solver_state.get("status", "unknown"),
+                self._solver_state.get("error") or "none",
             )
             return False
 
@@ -127,11 +134,17 @@ class BaseSheerIDVerifier:
 
         If no manual token is set, attempts automatic solving as fallback.
         """
+        self._require_open_attempt()
         if not self.captcha_token:
             self._auto_solve_captcha(self.resolve_captcha_page_url(metadata))
 
         if self.captcha_token:
             metadata["captchaToken"] = self.captcha_token
+        elif self._solve_attempted:
+            raise ValueError(
+                f"CAPTCHA provider returned no token ({self._solver_state.get('status', 'unknown')}); "
+                "information was not submitted. No replacement task requested. Provider charges may apply."
+            )
         else:
             logger.warning(
                 "No CAPTCHA token available for this request; SheerID is "
@@ -142,7 +155,7 @@ class BaseSheerIDVerifier:
 
     def describe_captcha_state(self) -> Dict:
         """Return a secret-free snapshot of the CAPTCHA state for logging."""
-        solver_state = getattr(self.captcha_solver, "last_solve", None) or {}
+        solver_state = self._solver_state
         return {
             "token_present": bool(self.captcha_token),
             "token_source": (
@@ -164,7 +177,9 @@ class BaseSheerIDVerifier:
             "solver_last_error": solver_state.get("error", ""),
             "captcha_rejected": self._captcha_rejected,
             "captcha_accepted_by_sheerid": self._captcha_accepted_by_sheerid,
-            "retry_used": self._captcha_retry_used,
+            "retry_used": False,
+            "provider_reported_cost": solver_state.get("cost"),
+            "capsolver_create_requests": solver_state.get("create_requests", 0),
         }
 
     def close(self) -> None:
@@ -239,25 +254,6 @@ class BaseSheerIDVerifier:
             for error_id in BaseSheerIDVerifier._error_ids(data)
         )
 
-    def _can_retry_with_new_captcha(self) -> bool:
-        """Return True when a rejected token may be replaced by a fresh one."""
-        if self._captcha_retry_used:
-            return False
-        if not self.captcha_solver or not self.captcha_solver.is_enabled():
-            return False
-        return True
-
-    def _apply_captcha_token(self, body: Optional[Dict], token: str) -> Optional[Dict]:
-        """Return a copy of the request body carrying the given CAPTCHA token."""
-        if not isinstance(body, dict):
-            return body
-        new_body = dict(body)
-        metadata = new_body.get("metadata")
-        metadata = dict(metadata) if isinstance(metadata, dict) else {}
-        metadata["captchaToken"] = token
-        new_body["metadata"] = metadata
-        return new_body
-
     def _log_captcha_rejection(self, data: object) -> None:
         """Log a SheerID CAPTCHA rejection with solver state (no secrets)."""
         state = self.describe_captcha_state()
@@ -272,6 +268,10 @@ class BaseSheerIDVerifier:
             state["solver_last_task_type"] or "unknown",
         )
 
+    def _require_open_attempt(self) -> None:
+        if self._captcha_rejected:
+            raise ValueError("Attempt stopped after SheerID rejected the CAPTCHA submission.")
+
     def _request(
         self,
         method: str,
@@ -279,81 +279,75 @@ class BaseSheerIDVerifier:
         body: Optional[Dict] = None,
         timeout: Optional[float] = None,
     ) -> Tuple[object, int]:
-        """Send an HTTP request to SheerID API and return (parsed_data, status_code).
-
-        When SheerID rejects the CAPTCHA token and automatic solving is
-        configured, the request is retried once with a freshly solved token.
-        A solver returning a token is *not* proof that SheerID accepts it; the
-        returned response is the source of truth.
-        """
-        data, status = self._send_request(method, url, body, timeout)
+        """Submit once. A rejection is authoritative, not a reason to spend again."""
+        self._require_open_attempt()
+        metadata = body.get("metadata") if isinstance(body, dict) else None
+        carries_token = isinstance(metadata, dict) and bool(metadata.get("captchaToken"))
+        if carries_token:
+            if self._captcha_submission_started:
+                raise ValueError("This attempt already submitted a CAPTCHA token; not resubmitting.")
+            # Mark before I/O: a timeout may happen after the server received it.
+            self._captcha_submission_started = True
+        if isinstance(metadata, dict):
+            stage = "Submitting information to SheerID"
+        elif url.endswith("/step/completeDocUpload"):
+            stage = "Finalizing the document submission with SheerID"
+        elif url.endswith("/step/docUpload"):
+            stage = "Requesting document upload details from SheerID"
+        elif method == "GET":
+            stage = "Checking the review status with SheerID"
+        else:
+            stage = "Contacting SheerID"
+        report(f"{stage}; waiting for its response.")
+        try:
+            data, status = self._send_request(method, url, body, timeout)
+        except httpx.RequestError as exc:
+            raise RuntimeError(f"{stage}: no confirmed response ({type(exc).__name__})") from exc
         self._captcha_rejected = self._is_captcha_error(data)
-        if self._is_captcha_error(data):
+        if self._captcha_rejected:
             self._captcha_accepted_by_sheerid = False
+            self._rejection_details = {
+                "http_status": status,
+                "token_submitted": carries_token,
+                "current_step": data.get("currentStep"),
+                "error_ids": self._error_ids(data),
+            }
             self._log_captcha_rejection(data)
-            if self._can_retry_with_new_captcha():
-                logger.warning("Retrying once with a freshly solved CAPTCHA token")
-                self._captcha_retry_used = True
-                token = None
-                try:
-                    token = self.captcha_solver.solve_hcaptcha(
-                        page_url=self.resolve_captcha_page_url(body)
-                    )
-                except Exception as e:
-                    logger.error("Failed to solve a new CAPTCHA token: %s", e)
-                if token:
-                    self.captcha_token = token
-                    self._manual_captcha_token = False
-                    data, status = self._send_request(
-                        method, url, self._apply_captcha_token(body, token), timeout
-                    )
-                    self._captcha_rejected = self._is_captcha_error(data)
-                    if self._captcha_rejected:
-                        self._captcha_accepted_by_sheerid = False
-                        logger.error(
-                            "SheerID still rejects the freshly solved CAPTCHA "
-                            "token (%s); automatic solving cannot satisfy this "
-                            "verification",
-                            ",".join(self._error_ids(data)) or "unknown",
-                        )
-                    elif self._error_ids(data):
-                        # CAPTCHA passed but the step failed for another reason.
-                        self._captcha_accepted_by_sheerid = True
-                        logger.warning(
-                            "SheerID accepted the CAPTCHA token but rejected the "
-                            "step for another reason (%s)",
-                            ",".join(self._error_ids(data)),
-                        )
-                    elif status >= 400:
-                        # No CAPTCHA error, but the request itself failed; do
-                        # not claim SheerID accepted the token.
-                        self._captcha_accepted_by_sheerid = None
-                        logger.warning(
-                            "SheerID returned HTTP %s without a CAPTCHA error "
-                            "after the retry; token acceptance is unknown",
-                            status,
-                        )
-                    else:
-                        self._captcha_accepted_by_sheerid = True
-                        logger.info(
-                            "SheerID accepted the freshly solved CAPTCHA token "
-                            "(step response received; verify currentStep/errors)"
-                        )
-                else:
-                    logger.error(
-                        "No fresh CAPTCHA token available for the retry; "
-                        "the original SheerID error is returned"
-                    )
         elif (
-            status < 400
+            200 <= status < 300
+            and isinstance(data, dict)
+            and data.get("currentStep") in ("sso", "docUpload", "pending", "success")
             and not self._error_ids(data)
-            and isinstance(body, dict)
-            and (body.get("metadata") or {}).get("captchaToken")
+            and carries_token
         ):
             # No error at all on a request that carried a token.
             self._captcha_accepted_by_sheerid = True
 
         return data, status
+
+    def _finish_submission(self, url: str) -> Dict:
+        """An upload alone does not prove the service accepted the submission."""
+        data, status = self._request("POST", url)
+        self._check_step_error(data, "Document submission")
+        if not (
+            200 <= status < 300
+            and isinstance(data, dict)
+            and data.get("currentStep") in ("pending", "success")
+        ):
+            raise ValueError(f"Document submission not confirmed by SheerID (HTTP {status})")
+        return data
+
+    def _submission_result(self, data: Dict) -> Dict:
+        """Build the result of a validated completeDocUpload response."""
+        pending = data["currentStep"] == "pending"
+        return {
+            "success": True,  # submission succeeded; `pending` distinguishes review
+            "pending": pending,
+            "message": "Document submitted, awaiting review" if pending else "Verification approved",
+            "verification_id": self.verification_id,
+            "redirect_url": data.get("redirectUrl"),
+            "status": data,
+        }
 
     def _send_request(
         self,
@@ -383,6 +377,8 @@ class BaseSheerIDVerifier:
 
     def _upload_to_s3(self, upload_url: str, content: bytes, mime_type: str) -> bool:
         """Upload file bytes to a pre-signed S3 URL."""
+        self._require_open_attempt()
+        report("Uploading the document; verification has not been approved.")
         try:
             headers = {"Content-Type": mime_type}
             response = self.http_client.put(
@@ -401,13 +397,14 @@ class BaseSheerIDVerifier:
         logs do not present "solver returned a token" as "verification passed".
         """
         message = str(error)
-        captcha_rejected = self._captcha_rejected or "captcha" in message.lower()
+        captcha_rejected = self._captcha_rejected
         return {
             "success": False,
             "message": message,
             "verification_id": self.verification_id,
             "captcha_state": self.describe_captcha_state(),
             "captcha_rejected": captcha_rejected,
+            "rejection_details": self._rejection_details if captcha_rejected else {},
         }
 
     def _check_step_error(self, data: object, step_name: str) -> None:

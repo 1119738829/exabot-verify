@@ -16,7 +16,7 @@ from k12.sheerid_verifier import SheerIDVerifier as K12Verifier
 from military.sheerid_verifier import SheerIDVerifier as MilitaryVerifier
 from one.sheerid_verifier import SheerIDVerifier as OneVerifier
 from spotify.sheerid_verifier import SheerIDVerifier as SpotifyVerifier
-from utils import platforms
+from utils.verification_progress import run_with_progress
 from utils.checks import reject_group_command
 from utils.sheerid_base import BaseSheerIDVerifier
 from utils.messages import get_insufficient_balance_message, get_verify_usage_message
@@ -41,48 +41,67 @@ async def _safe_edit_text(
         pass
 
 
-def _captcha_failure_message(result: dict, command_name: str) -> str:
-    """Build user guidance that separates solver output from SheerID validation."""
-    captcha_state = result.get("captcha_state") or {}
-    solver_note = ""
-    if captcha_state.get("solver_last_status") == "solved":
-        solver_note = (
-            "The automatic solver returned a token, but SheerID rejected it. "
-            "This is a SheerID-side rejection, not a solver timeout. Check the "
-            "CAPTCHA type/site key and the page URL; a manual token may also be "
-            "tried.\n\n"
-        )
-    elif captcha_state.get("token_source") == "manual":
-        solver_note = (
-            "SheerID rejected the manual token. Make sure it was copied from the "
-            "same verification session and has not expired.\n\n"
+def _queue_notice(manual_token) -> str:
+    if manual_token:
+        return "Queued. Using the supplied token; no solver task will be purchased."
+    return (
+        "Queued. If a solver task is requested, the provider may charge even if "
+        "SheerID rejects it. No automatic resubmission."
+    )
+
+
+async def _verify_with_progress(verifier, captcha_token, message):
+    return await run_with_progress(
+        lambda: verifier.verify(captcha_token=captcha_token),
+        lambda stage: _safe_edit_text(message, stage),
+    )
+
+
+def _history_status(result: dict) -> str:
+    if not result["success"]:
+        return "failed"
+    return "pending" if result.get("pending", True) else "success"
+
+
+def _submission_message(result: dict, service: str) -> str:
+    if result.get("pending", True):
+        message = f"{service}: document submitted. Awaiting SheerID review; eligibility is not confirmed."
+    else:
+        message = f"✅ {service}: SheerID approved the verification."
+    if result.get("redirect_url"):
+        message += f"\nRedirect URL: {result['redirect_url']}"
+    return message
+
+
+def _captcha_failure_message(result: dict) -> str:
+    state = result.get("captcha_state") or {}
+    details = result.get("rejection_details") or {}
+    source = state.get("token_source") if details.get("token_submitted", True) else "none"
+    note = {
+        "manual": "The supplied token was used; no solver task was requested.",
+        "solver": "The solver returned a token, not a verification decision. Provider charges may still apply.",
+        "none": "The rejected request did not carry a CAPTCHA token.",
+    }.get(source, "")
+    reason = "SheerID requires a CAPTCHA token" if source == "none" else "SheerID rejected the CAPTCHA token"
+    if details:
+        reason += (
+            f" (HTTP {details['http_status']}, {details.get('current_step') or 'unknown step'}: "
+            f"{', '.join(details['error_ids'])})"
         )
     return (
-        f"❌ Verification failed: SheerID rejected the CAPTCHA token\n\n"
-        f"{solver_note}"
-        f"SheerID requires a valid CAPTCHA token (hCaptcha / Turnstile) for "
-        f"step 2.\n\n"
-        f"📋 How to get the token:\n"
-        f"1. Open the verification page in your browser\n"
-        f"2. Open DevTools (F12) → Network tab\n"
-        f"3. Solve the CAPTCHA challenge manually\n"
-        f"4. Find the request to sheerid.com and look for 'captchaToken' in the "
-        f"request body\n"
-        f"5. Copy the token value\n\n"
-        f"💡 Then retry with:\n"
-        f"`{command_name} <verification_url> <captcha_token>`\n\n"
-        f"Refunded {VERIFY_COST} credit(s)"
+        f"❌ Submission failed: {reason}.\n"
+        f"{note}\nNo automatic retry. The response does not explain why. "
+        "Continue on the official verification page or contact program support.\n\n"
+        f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee."
     )
 
 
 def _captcha_problem(result: dict) -> bool:
     """Return True when the result describes a SheerID CAPTCHA rejection."""
-    error_msg = result.get("message", "")
-    return bool(
-        result.get("captcha_rejected")
-        or "invalidCaptchaToken" in error_msg
-        or "captcha" in error_msg.lower()
-    )
+    if "captcha_rejected" in result:
+        return bool(result["captcha_rejected"])
+    # Older verifier results did not expose structured rejection state.
+    return "invalidCaptchaToken" in result.get("message", "")
 
 
 async def _handle_standard_verification(
@@ -137,69 +156,29 @@ async def _handle_standard_verification(
         f"Starting {service_name} verification...\n"
         f"Verification ID: {verification_id}\n"
         f"Deducted {VERIFY_COST} credit(s)\n\n"
-        "Please wait, this may take 1-2 minutes..."
+        f"{_queue_notice(captcha_token)}"
     )
-
-    # Proactive CAPTCHA info message
-    if not captcha_token:
-        platform = platforms.platform_for_verification_type(verification_type)
-        platform_key = platform.key if platform else None
-        if platforms.is_captcha_ready(platform_key):
-            service = platforms.get_captcha_service(platform_key)
-            await update.message.reply_text(
-                "🔐 **CAPTCHA Notice:**\n"
-                "SheerID requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
-                f"🤖 **Automatic solving is enabled** ({service}).\n"
-                "The bot solves the CAPTCHA for you - you do not need to pass a token.\n\n"
-                "Credits will be refunded if verification fails.",
-                parse_mode="Markdown",
-            )
-        else:
-            await update.message.reply_text(
-                "🔐 **CAPTCHA Notice:**\n"
-                "SheerID now requires a CAPTCHA token (hCaptcha/Turnstile) for verification.\n\n"
-                "💡 **Option 1 - Manual token:**\n"
-                f"Solve the CAPTCHA in your browser, extract the token from DevTools → Network tab,\n"
-                f"then retry with:\n"
-                f"`{command_name} <verification_url> <captcha_token>`\n\n"
-                "🤖 **Option 2 - Automatic solving:**\n"
-                "If the bot admin has configured CAPTCHA auto-solving "
-                "(capsolver / 2captcha / anticaptcha / capmonster),\n"
-                "the bot will attempt to solve it automatically.\n\n"
-                "Credits will be refunded if verification fails.",
-                parse_mode="Markdown",
-            )
 
     semaphore = get_verification_semaphore(verification_type)
 
     try:
         async with semaphore:
             with verifier_class(verification_id) as verifier:
-                result = await asyncio.to_thread(
-                    verifier.verify, captcha_token=captcha_token
+                result = await _verify_with_progress(
+                    verifier, captcha_token, processing_msg
                 )
 
         db.add_verification(
             user_id,
             verification_type,
             url,
-            "success" if result["success"] else "failed",
+            _history_status(result),
             str(result),
             verification_id,
         )
 
         if result["success"]:
-            result_msg = f"✅ {service_name} verification submitted successfully!\n\n"
-            if result.get("pending"):
-                result_msg += "✨ Document submitted, awaiting SheerID review\n"
-                result_msg += (
-                    "This confirms the step was accepted, not that SheerID has "
-                    "approved the verification.\n"
-                )
-                result_msg += "⏱️ Estimated review time: a few minutes\n\n"
-            if result.get("redirect_url"):
-                result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
-            await _safe_edit_text(processing_msg, result_msg)
+            await _safe_edit_text(processing_msg, _submission_message(result, service_name))
         else:
             db.add_balance(user_id, VERIFY_COST)
             error_msg = result.get("message", "Unknown error")
@@ -207,8 +186,7 @@ async def _handle_standard_verification(
             if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    _captcha_failure_message(result, command_name),
-                    parse_mode="Markdown",
+                    _captcha_failure_message(result),
                 )
             else:
                 await _safe_edit_text(
@@ -294,7 +272,7 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     processing_msg = await update.message.reply_text(
         f"🚀 Starting Bolt.new Teacher verification...\n"
         f"Deducted {VERIFY_COST} credit(s)\n\n"
-        "📤 Submitting document..."
+        f"{_queue_notice(captcha_token)}"
     )
 
     semaphore = get_verification_semaphore("bolt_teacher")
@@ -302,8 +280,8 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     try:
         async with semaphore:
             with BoltnewVerifier(url, verification_id=verification_id) as verifier:
-                result = await asyncio.to_thread(
-                    verifier.verify, captcha_token=captcha_token
+                result = await _verify_with_progress(
+                    verifier, captcha_token, processing_msg
                 )
 
         if not result.get("success"):
@@ -312,8 +290,7 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
             if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    _captcha_failure_message(result, "/verify4"),
-                    parse_mode="Markdown",
+                    _captcha_failure_message(result),
                 )
             else:
                 await _safe_edit_text(
@@ -396,6 +373,10 @@ async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         )
 
 
+class ReviewRejected(Exception):
+    """SheerID reported a terminal review error, not a polling timeout."""
+
+
 async def _auto_get_reward_code(
     verification_id: str,
     max_wait: int = 20,
@@ -421,20 +402,19 @@ async def _auto_get_reward_code(
                     data = response.json()
                     current_step = data.get("currentStep")
 
-                    if current_step == "success":
+                    if current_step == "success" and not BaseSheerIDVerifier._error_ids(data):
                         code = data.get("rewardCode") or (data.get("rewardData") or {}).get("rewardCode")
                         if code:
                             logger.info("Retrieved reward code %s in %ss", code, elapsed)
                             return code
                     elif current_step == "error" or BaseSheerIDVerifier._error_ids(data):
-                        logger.warning(
-                            "Review failed: %s",
-                            BaseSheerIDVerifier._error_ids(data),
-                        )
-                        return None
+                        errors = BaseSheerIDVerifier._error_ids(data)
+                        raise ReviewRejected(f"SheerID rejected the review: {', '.join(errors) or 'unspecified reason'}")
 
                 await asyncio.sleep(interval)
 
+            except ReviewRejected:
+                raise
             except Exception as e:
                 logger.warning("Error polling reward code: %s", e)
                 await asyncio.sleep(interval)
@@ -491,7 +471,7 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
         f"🎖️ Starting ChatGPT Military verification...\n"
         f"Verification ID: {verification_id}\n"
         f"Deducted {VERIFY_COST} credit(s)\n\n"
-        "Please wait, this may take 1-2 minutes..."
+        f"{_queue_notice(captcha_token)}"
     )
 
     semaphore = get_verification_semaphore("chatgpt_military")
@@ -499,39 +479,28 @@ async def verify6_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
     try:
         async with semaphore:
             with MilitaryVerifier(verification_id) as verifier:
-                result = await asyncio.to_thread(
-                    verifier.verify, captcha_token=captcha_token
+                result = await _verify_with_progress(
+                    verifier, captcha_token, processing_msg
                 )
 
         db.add_verification(
             user_id,
             "chatgpt_military",
             url,
-            "success" if result["success"] else "failed",
+            _history_status(result),
             str(result),
             verification_id,
         )
 
         if result["success"]:
-            result_msg = "✅ ChatGPT Military verification submitted successfully!\n\n"
-            if result.get("pending"):
-                result_msg += "✨ Document submitted, awaiting SheerID review\n"
-                result_msg += (
-                    "This confirms the step was accepted, not that SheerID has "
-                    "approved the verification.\n"
-                )
-                result_msg += "⏱️ Estimated review time: a few minutes\n\n"
-            if result.get("redirect_url"):
-                result_msg += f"🔗 Redirect URL:\n{result['redirect_url']}"
-            await _safe_edit_text(processing_msg, result_msg)
+            await _safe_edit_text(processing_msg, _submission_message(result, "ChatGPT Military"))
         else:
             db.add_balance(user_id, VERIFY_COST)
             error_msg = result.get("message", "Unknown error")
             if _captcha_problem(result):
                 await _safe_edit_text(
                     processing_msg,
-                    _captcha_failure_message(result, "/verify6"),
-                    parse_mode="Markdown",
+                    _captcha_failure_message(result),
                 )
             else:
                 await _safe_edit_text(
@@ -602,13 +571,14 @@ async def _handle_status_query(
             reward_code = data.get("rewardCode") or (data.get("rewardData") or {}).get("rewardCode")
             redirect_url = data.get("redirectUrl")
 
-            if current_step == "success" and reward_code:
+            errors = BaseSheerIDVerifier._error_ids(data)
+            if current_step == "success" and not errors and reward_code:
                 result_msg = "✅ Verification succeeded!\n\n"
                 result_msg += f"🎉 Code: `{reward_code}`\n\n"
                 if redirect_url:
                     result_msg += f"Redirect URL:\n{redirect_url}"
                 await _safe_edit_text(processing_msg, result_msg, parse_mode="Markdown")
-            elif current_step == "pending":
+            elif current_step == "pending" and not errors:
                 await _safe_edit_text(
                     processing_msg,
                     "⏳ Verification is still under review. Please try again later.\n\n"

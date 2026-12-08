@@ -25,6 +25,8 @@ The CapSolver API base URL can be overridden with ``CAPSOLVER_API_BASE`` (useful
 for a self-hosted proxy and required by the socket level integration tests in
 ``tests/test_captcha_integration.py``).
 """
+from contextvars import ContextVar
+from decimal import Decimal, InvalidOperation
 import json
 import logging
 import os
@@ -34,6 +36,7 @@ from typing import Dict, Optional, Tuple
 import httpx
 
 from utils import platforms
+from utils.verification_progress import report
 
 logger = logging.getLogger(__name__)
 
@@ -91,7 +94,13 @@ class CaptchaSolver:
         self._http_client = httpx.Client(timeout=30.0)
         self._closed = False
         # Diagnostics of the most recent solve attempt (never contains the key)
-        self.last_solve: Dict = {
+        # Clients are cached per platform, but billing and status belong to the
+        # worker performing this solve, not the most recent concurrent caller.
+        self._attempt = ContextVar("captcha_attempt", default=None)
+
+    @property
+    def last_solve(self) -> Dict:
+        return self._attempt.get() or {
             "service": self.service,
             "task_type": self.task_type,
             "status": "idle",
@@ -148,6 +157,7 @@ class CaptchaSolver:
 
         Returns None if solving fails or the service is not configured.
         """
+        self._attempt.set(None)
         if not self.is_enabled():
             logger.warning(
                 "CAPTCHA solver not enabled. Set CAPTCHA_SERVICE, CAPTCHA_API_KEY "
@@ -200,7 +210,9 @@ class CaptchaSolver:
         token), ``rejected`` (the provider answered with an error), ``empty``
         (status ``ready`` but no token), ``timeout`` or ``error``.
         """
-        self.last_solve = {
+        self._attempt.set({
+            "create_requests": self.last_solve.get("create_requests", 0),
+            "cost": self.last_solve.get("cost"),
             "service": self.service,
             "task_type": task_type or self.last_solve.get("task_type") or self.task_type,
             "status": status,
@@ -208,7 +220,7 @@ class CaptchaSolver:
             "task_id": str(task_id or self.last_solve.get("task_id") or ""),
             "token": bool(token),
             "error": str(error or ""),
-        }
+        })
 
     # ------------------------------------------------------------------
     # Helpers
@@ -367,6 +379,8 @@ class CaptchaSolver:
         if not task:
             return None
 
+        self._attempt.set({**self.last_solve, "create_requests": 1})
+        report("Submitting one CapSolver task (provider charges may apply).")
         result, _ = self._post_json(
             f"{self.capsolver_api_base}/createTask",
             {"clientKey": self.api_key, "task": task},
@@ -423,6 +437,7 @@ class CaptchaSolver:
         ``max_transient_errors`` times in a row so a short network hiccup does
         not throw away a task that was already paid for.
         """
+        report(f"Waiting for {service}'s result for the existing task.")
         start_time = time.time()
         transient_errors = 0
 
@@ -464,6 +479,13 @@ class CaptchaSolver:
                 return None
 
             transient_errors = 0
+            if service == "CapSolver" and "cost" in result:
+                try:
+                    cost = Decimal(str(result["cost"]))
+                    if cost.is_finite() and cost >= 0:
+                        self._attempt.set({**self.last_solve, "cost": str(cost)})
+                except InvalidOperation:
+                    pass  # Optional field, not proof of a charge or refund.
 
             if self._has_error(result):
                 self._log_api_error(f"{service} task", result)
@@ -541,6 +563,7 @@ class CaptchaSolver:
                 # 2captcha needs the reCAPTCHA version and action name
                 submit_data["version"] = "v3"
                 submit_data["action"] = self.page_action
+            report("Submitting one task to 2captcha (provider charges may apply).")
             response = self.http_client.post(
                 "https://2captcha.com/in.php", data=submit_data, timeout=30.0
             )
@@ -569,6 +592,7 @@ class CaptchaSolver:
             )
 
             # Step 2: Poll for result
+            report("Waiting for 2captcha's result for the existing task.")
             start_time = time.time()
             transient_errors = 0
             while time.time() - start_time < self.timeout:
@@ -714,6 +738,7 @@ class CaptchaSolver:
         if task_type == "recaptcha":
             task["pageAction"] = self.page_action
 
+        report(f"Submitting one task to {service} (provider charges may apply).")
         result, _ = self._post_json(
             create_url,
             {"clientKey": self.api_key, "task": task},

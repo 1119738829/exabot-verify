@@ -1,133 +1,73 @@
-"""Tests for the automatic CAPTCHA retry logic in the shared SheerID base class."""
+"""Spending and submission invariants; all transport and solver calls are mocked."""
 import unittest
+from unittest.mock import Mock
 
 from utils.sheerid_base import BaseSheerIDVerifier
 
 
-class FakeResponse:
-    def __init__(self, payload, status_code=200):
-        self._payload = payload
-        self.status_code = status_code
+class AttemptTests(unittest.TestCase):
+    def setUp(self):
+        self.solver = Mock(service="capsolver", last_solve={"status": "solved"})
+        self.solver.solve_hcaptcha.return_value = "generated-fixture"
+        self.verifier = BaseSheerIDVerifier(captcha_solver=self.solver)
+        self.addCleanup(self.verifier.close)
+        self.rejection = {"currentStep": "collectStudentPersonalInfo", "errorIds": ["invalidCaptchaToken"]}
+        self.verifier._send_request = Mock(return_value=(self.rejection, 400))
 
-    def json(self):
-        return self._payload
+    def submit(self):
+        body = {"metadata": self.verifier._inject_captcha({})}
+        self.assertEqual(self.verifier._request("POST", "mock", body), (self.rejection, 400))
+        self.verifier._send_request.assert_called_once()
+        return self.verifier.describe_captcha_state()
 
+    def test_manual_rejection_never_spends_or_reads_cached_solver_result(self):
+        self.verifier.set_captcha_token("manual-fixture")
+        state = self.submit()
+        self.solver.solve_hcaptcha.assert_not_called()
+        self.assertEqual(state["token_source"], "manual")
+        self.assertEqual(state["solver_last_status"], "idle")
+        self.assertFalse(state["captcha_accepted_by_sheerid"])
 
-class FakeHTTPClient:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.requests = []
-        self.closed = False
+    def test_generated_token_rejection_stops_after_initial_task(self):
+        state = self.submit()
+        self.solver.solve_hcaptcha.assert_called_once()
+        self.assertEqual(state["token_source"], "solver")
+        self.assertFalse(state["retry_used"])
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            self.verifier._inject_captcha({})
+        with self.assertRaisesRegex(ValueError, "stopped"):
+            self.verifier._request("POST", "next-step")
+        self.verifier._send_request.assert_called_once()
 
-    def request(self, method, url, json=None, headers=None, timeout=None):
-        self.requests.append({"method": method, "url": url, "body": json})
-        if not self.responses:
-            raise AssertionError("unexpected extra request")
-        return self.responses.pop(0)
+    def test_empty_result_cannot_start_another_paid_attempt(self):
+        self.solver.solve_hcaptcha.return_value = None
+        for _ in range(2):
+            with self.assertRaisesRegex(ValueError, "CAPTCHA provider"):
+                self.verifier._inject_captcha({})
+        self.solver.solve_hcaptcha.assert_called_once()
+        self.verifier._send_request.assert_not_called()
 
-    def close(self):
-        self.closed = True
+    def test_ambiguous_submission_cannot_replay_a_token(self):
+        self.verifier._send_request.side_effect = TimeoutError
+        self.verifier.set_captcha_token("manual-fixture")
+        body = {"metadata": self.verifier._inject_captcha({})}
+        with self.assertRaises(TimeoutError):
+            self.verifier._request("POST", "mock", body)
+        with self.assertRaisesRegex(ValueError, "not resubmitting"):
+            self.verifier._request("POST", "mock", body)
+        self.verifier._send_request.assert_called_once()
+        self.solver.solve_hcaptcha.assert_not_called()
 
+    def test_solver_timeout_is_not_a_sheerid_rejection(self):
+        result = self.verifier._verification_failure("CAPTCHA provider timed out")
+        self.assertFalse(result["captcha_rejected"])
 
-class FakeSolver:
-    def __init__(self, token="fresh-token"):
-        self.token = token
-        self.calls = 0
-
-    def is_enabled(self):
-        return True
-
-    def solve_hcaptcha(self, sitekey=None, page_url=None):
-        self.calls += 1
-        return self.token
-
-
-CAPTCHA_ERROR = {
-    "currentStep": "error",
-    "errorIds": ["invalidCaptchaToken"],
-}
-
-
-class CaptchaRetryTests(unittest.TestCase):
-    def _verifier(self, responses, solver):
-        verifier = BaseSheerIDVerifier(
-            verification_id="abc123", captcha_solver=solver
-        )
-        verifier._http_client = FakeHTTPClient(responses)
-        return verifier
-
-    def test_rejected_token_is_retried_with_a_fresh_one(self):
-        solver = FakeSolver()
-        verifier = self._verifier(
-            [FakeResponse(CAPTCHA_ERROR), FakeResponse({"currentStep": "docUpload"})],
-            solver,
-        )
-        data, status = verifier._request(
-            "POST", "https://services.sheerid.com/step", {"metadata": {}}
-        )
-
-        self.assertEqual(status, 200)
-        self.assertEqual(data["currentStep"], "docUpload")
-        self.assertEqual(solver.calls, 1)
-        self.assertEqual(len(verifier.http_client.requests), 2)
-        first_body = verifier.http_client.requests[0]["body"]
-        second_body = verifier.http_client.requests[1]["body"]
-        self.assertNotIn("captchaToken", first_body.get("metadata", {}))
-        self.assertEqual(second_body["metadata"]["captchaToken"], "fresh-token")
-
-    def test_retry_happens_at_most_once(self):
-        solver = FakeSolver()
-        verifier = self._verifier(
-            [FakeResponse(CAPTCHA_ERROR), FakeResponse(CAPTCHA_ERROR)],
-            solver,
-        )
-        data, _ = verifier._request(
-            "POST", "https://services.sheerid.com/step", {"metadata": {}}
-        )
-        self.assertEqual(data["currentStep"], "error")
-        self.assertEqual(solver.calls, 1)
-        self.assertEqual(len(verifier.http_client.requests), 2)
-
-    def test_no_retry_without_solver(self):
-        verifier = self._verifier([FakeResponse(CAPTCHA_ERROR)], None)
-        data, _ = verifier._request(
-            "POST", "https://services.sheerid.com/step", {"metadata": {}}
-        )
-        self.assertEqual(data["currentStep"], "error")
-        self.assertEqual(len(verifier.http_client.requests), 1)
-
-    def test_no_retry_for_other_errors(self):
-        solver = FakeSolver()
-        verifier = self._verifier(
-            [FakeResponse({"currentStep": "error", "errorIds": ["documentRejected"]})],
-            solver,
-        )
-        verifier._request("POST", "https://services.sheerid.com/step", {"metadata": {}})
-        self.assertEqual(solver.calls, 0)
-        self.assertEqual(len(verifier.http_client.requests), 1)
-
-    def test_original_body_is_not_mutated(self):
-        solver = FakeSolver()
-        verifier = self._verifier(
-            [FakeResponse(CAPTCHA_ERROR), FakeResponse({"currentStep": "ok"})],
-            solver,
-        )
-        body = {"metadata": {"refererUrl": "https://x"}}
-        verifier._request("POST", "https://services.sheerid.com/step", body)
-        self.assertNotIn("captchaToken", body["metadata"])
-
-    def test_is_captcha_error_detection(self):
-        self.assertTrue(BaseSheerIDVerifier._is_captcha_error(CAPTCHA_ERROR))
-        self.assertTrue(
-            BaseSheerIDVerifier._is_captcha_error(
-                {"currentStep": "error", "errorIds": ["captchaRequired"]}
-            )
-        )
-        self.assertFalse(
-            BaseSheerIDVerifier._is_captcha_error({"currentStep": "pending"})
-        )
-        self.assertFalse(BaseSheerIDVerifier._is_captcha_error("not-a-dict"))
-
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_confirmation_requires_an_explicit_valid_response(self):
+        for response in [({}, 200), ({"currentStep": "success"}, 500),
+                         ({"currentStep": "pending", "errorIds": ["badDocument"]}, 200)]:
+            with self.subTest(response=response), self.assertRaises(Exception):
+                self.verifier._send_request.return_value = response
+                self.verifier._finish_submission("mock")
+        for step in ["pending", "success"]:
+            self.verifier._send_request.return_value = {"currentStep": step}, 200
+            self.assertEqual(self.verifier._finish_submission("mock")["currentStep"], step)

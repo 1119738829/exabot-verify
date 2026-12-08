@@ -180,10 +180,9 @@ def diagnose_sheerid_response(
     if captcha_rejected:
         verdict = "CAPTCHA_REJECTED"
         explanation = (
-            "SheerID rejected the CAPTCHA token. The solver may have returned a "
-            "perfectly valid token, but SheerID did not accept it for this "
-            "verification. Check the task type / site key / page URL, then "
-            "retry with a fresh or manual token."
+            "SheerID rejected the CAPTCHA requirement. The response does not "
+            "identify a configuration fault or explain why validation failed. "
+            "No replacement task will be created. Use the official hosted flow."
         )
     elif step_error:
         verdict = "STEP_ERROR"
@@ -198,7 +197,8 @@ def diagnose_sheerid_response(
             "accepted even if currentStep is still the submitted step. Inspect "
             "the raw response body and retry later if it is a 5xx."
         )
-    elif isinstance(payload, dict) and current_step:
+    elif (http_status is not None and 200 <= int(http_status) < 300
+          and current_step in ("sso", "docUpload", "pending", "success")):
         verdict = "STEP_ACCEPTED"
         explanation = (
             "No errorIds: SheerID accepted this step. This is still not the "
@@ -207,8 +207,8 @@ def diagnose_sheerid_response(
     else:
         verdict = "UNKNOWN"
         explanation = (
-            "The payload has no recognizable errorIds or currentStep. Inspect "
-            "the raw HTTP status and body."
+            "The available HTTP status and step do not confirm acceptance. "
+            "Inspect the response in the authorized program environment."
         )
 
     return {
@@ -218,7 +218,7 @@ def diagnose_sheerid_response(
         "error_ids": error_ids,
         "captcha_rejected": captcha_rejected,
         "step_accepted": not step_error and not http_failed and verdict == "STEP_ACCEPTED",
-        "bot_would_retry": captcha_rejected,
+        "bot_would_retry": False,
         "explanation": explanation,
     }
 
@@ -231,7 +231,7 @@ def format_diagnosis(result: Dict) -> str:
         f"  HTTP status   : {result['http_status'] if result['http_status'] is not None else '(unknown)'}",
         f"  currentStep   : {result['current_step'] or '(missing)'}",
         f"  errorIds      : {', '.join(result['error_ids']) or '(none)'}",
-        f"  bot retries   : {'yes (one fresh token)' if result['bot_would_retry'] else 'no'}",
+        f"  bot retries   : {'yes' if result['bot_would_retry'] else 'no'}",
         "",
         result["explanation"],
     ]
@@ -273,8 +273,8 @@ def run_self_test() -> Tuple[bool, str]:
             "a rejected CAPTCHA step must not be reported as accepted",
         ),
         (
-            result["bot_would_retry"],
-            "the bot should retry once with a fresh token",
+            not result["bot_would_retry"],
+            "the bot must not retry or purchase a replacement token",
         ),
         (
             BaseSheerIDVerifier._is_captcha_error(payload),

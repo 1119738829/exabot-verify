@@ -146,7 +146,7 @@ class StandardVerificationTests(unittest.TestCase):
         self.assertEqual(len(db.verification_records), 1)
         record = db.verification_records[0]
         self.assertEqual(record["type"], "gemini_one_pro")
-        self.assertEqual(record["status"], "success")
+        self.assertEqual(record["status"], "pending")
         self.assertEqual(record["verification_id"], "cafe1234")
 
     def test_verifier_is_closed(self):

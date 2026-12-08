@@ -7,7 +7,7 @@ regress:
 
 * the failure is recognised from ``errorIds`` alone,
 * the failed step is never reported as a success,
-* a fresh solver token is retried once (and only once),
+* the original rejection is terminal, even with a configured solver,
 * solver success is reported separately from SheerID acceptance.
 """
 import unittest
@@ -127,30 +127,7 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         self.addCleanup(verifier.close)
         return verifier
 
-    def test_rejected_solver_token_is_retried_once(self):
-        solver = FakeSolver()
-        verifier = self._verifier(
-            [
-                FakeResponse(sheerid_captcha_rejection(), 400),
-                FakeResponse({"currentStep": "docUpload", "errorIds": []}, 200),
-            ],
-            solver,
-        )
-        data, status = verifier._request(
-            "POST",
-            "https://services.sheerid.com/step",
-            {"metadata": {"captchaToken": "stale-token"}},
-        )
-        self.assertEqual(status, 200)
-        self.assertEqual(solver.calls, 1)
-        self.assertEqual(len(verifier.http_client.requests), 2)
-        self.assertEqual(
-            verifier.http_client.requests[1]["body"]["metadata"]["captchaToken"],
-            "solver-token",
-        )
-        self.assertFalse(verifier._captcha_rejected)
-
-    def test_retry_happens_at_most_once_and_reports_rejection(self):
+    def test_rejection_is_terminal(self):
         solver = FakeSolver()
         verifier = self._verifier(
             [
@@ -165,8 +142,8 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
             {"metadata": {"captchaToken": "solver-token"}},
         )
         self.assertEqual(status, 400)
-        self.assertEqual(solver.calls, 1)
-        self.assertEqual(len(verifier.http_client.requests), 2)
+        self.assertEqual(solver.calls, 0)
+        self.assertEqual(len(verifier.http_client.requests), 1)
         self.assertTrue(verifier._captcha_rejected)
         self.assertFalse(verifier._captcha_accepted_by_sheerid)
 
@@ -207,35 +184,6 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         self.assertEqual(metadata["captchaToken"], "solver-token")
         self.assertEqual(solver.page_urls, [metadata["refererUrl"]])
 
-    def test_retry_reuses_the_page_url_from_the_failed_body(self):
-        class RecordingSolver(FakeSolver):
-            def __init__(self):
-                super().__init__()
-                self.page_urls = []
-
-            def solve_hcaptcha(self, sitekey=None, page_url=None):
-                self.page_urls.append(page_url)
-                return super().solve_hcaptcha(sitekey=sitekey, page_url=page_url)
-
-        solver = RecordingSolver()
-        verifier = self._verifier(
-            [
-                FakeResponse(sheerid_captcha_rejection(), 400),
-                FakeResponse({"currentStep": "docUpload", "errorIds": []}, 200),
-            ],
-            solver,
-        )
-        body = {
-            "metadata": {
-                "captchaToken": "stale-token",
-                "refererUrl": "https://services.sheerid.com/verify/prog/?verificationId=v",
-            }
-        }
-        verifier._request("POST", "https://services.sheerid.com/step", body)
-        self.assertEqual(
-            solver.page_urls, ["https://services.sheerid.com/verify/prog/?verificationId=v"]
-        )
-
     def test_failure_result_separates_solver_and_sheerid(self):
         solver = FakeSolver()
         verifier = self._verifier(
@@ -248,7 +196,7 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         verifier._request(
             "POST",
             "https://services.sheerid.com/step",
-            {"metadata": {"captchaToken": "solver-token"}},
+            {"metadata": verifier._inject_captcha({})},
         )
         result = verifier._verification_failure(
             "Step 2 failed (status 400): {'errorIds': ['invalidCaptchaToken']}"
@@ -257,8 +205,8 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         self.assertTrue(result["captcha_rejected"])
         self.assertEqual(result["captcha_state"]["token_source"], "solver")
         self.assertEqual(result["captcha_state"]["solver_last_status"], "solved")
-        # The retry was attempted, so the state must say so.
-        self.assertTrue(result["captcha_state"]["retry_used"])
+        self.assertFalse(result["captcha_state"]["retry_used"])
+        self.assertEqual(solver.calls, 1)
 
 
 class SolverStatusSemanticsTests(unittest.TestCase):
@@ -275,6 +223,7 @@ class SolverStatusSemanticsTests(unittest.TestCase):
                         "errorId": 0,
                         "status": "ready",
                         "solution": {"token": "ts-token"},
+                        "cost": "0.002",
                     }
                 ),
             ]
@@ -283,9 +232,37 @@ class SolverStatusSemanticsTests(unittest.TestCase):
         token = solver.solve_hcaptcha()
         self.assertEqual(token, "ts-token")
         self.assertEqual(solver.last_solve["status"], "solved")
+        self.assertEqual(solver.last_solve["cost"], "0.002")
+        self.assertEqual(solver.last_solve["create_requests"], 1)
         self.assertTrue(solver.last_solve["token"])
         self.assertEqual(solver.last_solve["task_type"], "turnstile")
         self.assertNotIn("api_key", solver.last_solve)
+
+    def test_lost_create_response_does_not_reuse_cost_or_start_another_task(self):
+        solver = captcha_solver.CaptchaSolver(service="capsolver", api_key="k", sitekey="s")
+        self.addCleanup(solver.close)
+        solver._sleep = lambda: None
+        transport = FakeSolverHTTP([
+            FakeResponse({"taskId": "first"}),
+            FakeResponse({"status": "ready", "solution": {"token": "fixture"}, "cost": 0}),
+            FakeResponse({}, 503),
+        ])
+        solver._http_client = transport
+        with BaseSheerIDVerifier(captcha_solver=solver) as first:
+            first._http_client = FakeHTTPClient([FakeResponse(sheerid_captcha_rejection(), 400)])
+            _, status = first._request("POST", "mock", {"metadata": first._inject_captcha({})})
+            self.assertEqual(status, 400)
+            self.assertEqual(first.describe_captcha_state()["provider_reported_cost"], "0")
+        with BaseSheerIDVerifier(captcha_solver=solver) as second:
+            with self.assertRaisesRegex(ValueError, "no token"):
+                second._inject_captcha({})
+            state = second.describe_captcha_state()
+            self.assertIsNone(state["provider_reported_cost"])
+            self.assertFalse(state["captcha_rejected"])
+            self.assertEqual(state["capsolver_create_requests"], 1)
+            self.assertEqual(solver.last_solve["task_id"], "")
+        self.assertEqual([call['url'].split('/')[-1] for call in transport.calls],
+                         ['createTask', 'getTaskResult', 'createTask'])
 
     def test_ready_without_token_is_not_a_success(self):
         solver = captcha_solver.CaptchaSolver(
@@ -402,9 +379,47 @@ class PlatformCaptchaConfigTests(unittest.TestCase):
         self.assertEqual(solver.resolve_task_type(solver.sitekey), "turnstile")
 
 
-
 class HandlerCaptchaOutcomeTests(unittest.TestCase):
     """The user-facing handler must not turn CAPTCHA rejection into success."""
+
+    def test_progress_follows_actual_task_and_submission(self):
+        import asyncio
+        from unittest.mock import AsyncMock
+        from handlers.verify_commands import _verify_with_progress
+
+        solver = captcha_solver.CaptchaSolver(service="capsolver", api_key="k", sitekey="s")
+        self.addCleanup(solver.close)
+        solver._sleep = lambda: None
+        solver._http_client = FakeSolverHTTP([
+            FakeResponse({"taskId": "id"}),
+            FakeResponse({"status": "ready", "solution": {"token": "fixture-secret"}}),
+        ])
+
+        class Verifier(BaseSheerIDVerifier):
+            def verify(self, captcha_token=None):
+                if captcha_token:
+                    self.set_captcha_token(captcha_token)
+                self._request("POST", "mock", {"metadata": self._inject_captcha({})})
+                return self._verification_failure("submission rejected")
+
+        for token in (None, "manual-secret"):
+            with Verifier(captcha_solver=solver) as verifier:
+                verifier._http_client = FakeHTTPClient([FakeResponse(sheerid_captcha_rejection(), 400)])
+                message = AsyncMock()
+                result = asyncio.run(_verify_with_progress(verifier, token, message))
+                edits = [call.args[0] for call in message.edit_text.await_args_list]
+                self.assertEqual(edits[-1], "Submitting information to SheerID; waiting for its response.")
+                if token:
+                    self.assertEqual(len(edits), 1)
+                else:
+                    self.assertEqual(len(edits), 4)
+                    self.assertIn("Submitting one CapSolver task", edits[0])
+                    self.assertIn("Waiting for CapSolver", edits[1])
+                    self.assertIn("not validated", edits[2])
+                self.assertNotIn("secret", str(edits))
+                self.assertFalse(result["success"])
+                self.assertEqual(result["rejection_details"]["http_status"], 400)
+        self.assertEqual(len(solver._http_client.calls), 2)  # one task, one poll total
 
     def test_sheerid_rejection_is_reported_as_failure_and_refunded(self):
         import asyncio
@@ -478,7 +493,7 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
                         "token_source": "solver",
                         "solver_last_status": "solved",
                         "solver_last_error": "",
-                        "retry_used": True,
+                        "retry_used": False,
                     },
                 }
 
