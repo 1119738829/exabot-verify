@@ -130,19 +130,11 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 **self._captcha_body_fields(),
             }
 
-            step2_data, step2_status = self._request(
-                "POST",
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/collectStudentPersonalInfo"
-                ),
-                step2_body,
+            # The step is confirmed against SheerID first; a dead or expired
+            # link is replaced by a fresh verification for the same program.
+            step2_data, step2_status = self.submit_collect_step(
+                "collectStudentPersonalInfo", step2_body
             )
-
-            if step2_status != 200:
-                raise Exception(
-                    f"Step 2 failed (status {step2_status}): {step2_data}"
-                )
             self._check_step_error(step2_data, "Step 2")
 
             logger.info("Step 2 completed: %s", step2_data.get("currentStep"))

@@ -339,9 +339,14 @@ class VerifierSolverIntegrationTests(LocalCapSolverServerMixin, unittest.TestCas
         verifier = spotify_module.SheerIDVerifier("6929436b50d7dc18638890d0")
         sheerid_requests = []
 
+        state = {"step": "collectStudentPersonalInfo"}
+
         def fake_request(method, url, body=None, timeout=None):
             sheerid_requests.append({"url": url, "body": body})
+            if method == "GET":
+                return {"currentStep": state["step"]}, 200
             if url.endswith("/step/collectStudentPersonalInfo"):
+                state["step"] = "docUpload"
                 return {"currentStep": "docUpload"}, 200
             if url.endswith("/step/docUpload"):
                 return {
@@ -374,10 +379,13 @@ class VerifierSolverIntegrationTests(LocalCapSolverServerMixin, unittest.TestCas
         self.assertTrue(result["success"])
         # The token that travelled through createTask/getTaskResult is the one
         # SheerID received as a top-level field of the step 2 body.
-        token_sent_to_sheerid = sheerid_requests[0]["body"]["captchaToken"]
-        self.assertNotIn(
-            "captchaToken", sheerid_requests[0]["body"]["metadata"]
+        step2_request = next(
+            request
+            for request in sheerid_requests
+            if request["url"].endswith("/step/collectStudentPersonalInfo")
         )
+        token_sent_to_sheerid = step2_request["body"]["captchaToken"]
+        self.assertNotIn("captchaToken", step2_request["body"]["metadata"])
         self.assertEqual(token_sent_to_sheerid, "wire-token")
         self.assertEqual(
             [path for path, _ in self.server.calls],

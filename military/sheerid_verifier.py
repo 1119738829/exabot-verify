@@ -94,24 +94,37 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             logger.info("Discharge date: %s", discharge_date)
             logger.info("Verification ID: %s", self.verification_id)
 
-            # Step 0: Collect military status
-            logger.info("Step 0/4: Collecting military status...")
-            step0_body = {
-                "status": military_status,
-            }
-            step0_data, step0_status = self._request(
-                "POST",
-                (
-                    f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                    f"{self.verification_id}/step/collectMilitaryStatus"
-                ),
-                step0_body,
-            )
-            if step0_status != 200:
-                raise Exception(
-                    f"Step 0 failed (status {step0_status}): {step0_data}"
+            # Step 0: confirm the link is usable before sending any step.
+            logger.info("Checking the verification's current step...")
+            state, state_status = self._verification_state()
+            known_step = state.get("currentStep") if isinstance(state, dict) else None
+            session_problem = self._unusable_session_reason(state, state_status)
+
+            if known_step in ("docUpload", "pending", "success"):
+                logger.info(
+                    "SheerID is already at %s; skipping the information steps",
+                    known_step,
                 )
-            self._check_step_error(step0_data, "Step 0")
+                step0_data, step0_status = state, state_status
+                current_step = known_step
+            elif session_problem:
+                logger.info(
+                    "Verification %s cannot be continued: %s",
+                    self.verification_id,
+                    session_problem[1],
+                )
+                step0_data, step0_status = None, None
+            else:
+                logger.info("Step 0/4: Collecting military status...")
+                step0_body = {"status": military_status}
+                step0_data, step0_status = self._request(
+                    "POST", self._step_url("collectMilitaryStatus"), step0_body
+                )
+                if step0_status != 200:
+                    raise Exception(
+                        f"Step 0 failed (status {step0_status}): {step0_data}"
+                    )
+                self._check_step_error(step0_data, "Step 0")
 
             # Get submission URL from step 0 response
             submission_url = None
@@ -170,12 +183,20 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 **self._captcha_body_fields(),
             }
 
-            step2_data, step2_status = self._request("POST", target_url, step2_body)
-
-            if step2_status != 200:
-                raise Exception(
-                    f"Step 2 failed (status {step2_status}): {step2_data}"
+            if session_problem:
+                step2_data, step2_status = self._start_fresh_verification(
+                    "collectInactiveMilitaryPersonalInfo",
+                    step2_body,
+                    session_problem[1],
                 )
+            elif known_step in ("docUpload", "pending", "success"):
+                step2_data, step2_status = state, state_status
+            else:
+                step2_data, step2_status = self._request("POST", target_url, step2_body)
+                if step2_status != 200:
+                    raise Exception(
+                        f"Step 2 failed (status {step2_status}): {step2_data}"
+                    )
             self._check_step_error(step2_data, "Step 2")
 
             logger.info("Step 2 completed: %s", step2_data.get("currentStep"))
