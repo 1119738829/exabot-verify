@@ -63,8 +63,10 @@ CAPTCHA_SOLVE_TIMEOUT = _get_env_int("CAPTCHA_SOLVE_TIMEOUT", 120)
 # Delay between two solver polling requests (seconds)
 CAPTCHA_SOLVE_INTERVAL = _get_env_int("CAPTCHA_SOLVE_INTERVAL", 2)
 # CAPTCHA type: "auto" (detected from the site key), "hcaptcha", "turnstile" or "recaptcha"
+# Per-platform overrides use CAPTCHA_TASK_TYPE_<PLATFORM> (see utils/platforms.py)
 CAPTCHA_TASK_TYPE = _get_env_str("CAPTCHA_TASK_TYPE", "auto")
 # reCAPTCHA v3 action name (required by CapSolver's ReCaptchaV3TaskProxyLess)
+# Per-platform overrides use CAPTCHA_PAGE_ACTION_<PLATFORM>
 CAPTCHA_PAGE_ACTION = _get_env_str("CAPTCHA_PAGE_ACTION", "verify")
 # Optional CapSolver API base URL override (self-hosted proxy / tests)
 CAPSOLVER_API_BASE = _get_env_str("CAPSOLVER_API_BASE", "https://api.capsolver.com")

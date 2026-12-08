@@ -92,6 +92,11 @@ def main() -> int:
     print(f"  task type     : {task_type}")
     print(f"  api base      : {solver.capsolver_api_base} (CapSolver only)")
     print(f"  timeout       : {solver.timeout}s (poll every {solver.poll_interval}s)")
+    print(
+        "\nNote: solving here only proves that the provider returns a token. "
+        "SheerID validates the token separately and may still reject it "
+        "(invalidCaptchaToken)."
+    )
 
     if not solver.is_enabled():
         print(

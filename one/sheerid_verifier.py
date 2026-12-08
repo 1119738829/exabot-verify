@@ -213,11 +213,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
         except Exception as e:
             logger.error("Verification failed: %s", e)
-            return {
-                "success": False,
-                "message": str(e),
-                "verification_id": self.verification_id,
-            }
+            return self._verification_failure(e)
 
 
 def main():

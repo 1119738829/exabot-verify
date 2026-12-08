@@ -198,9 +198,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 raise Exception(
                     f"Step 2 failed (status {step2_status}): {step2_data}"
                 )
-            if isinstance(step2_data, dict) and step2_data.get("currentStep") == "error":
-                error_msg = ", ".join(step2_data.get("errorIds", ["Unknown error"]))
-                raise Exception(f"Step 2 error: {error_msg}")
+            self._check_step_error(step2_data, "Step 2")
 
             logger.info("Step 2 completed: %s", step2_data.get("currentStep"))
             current_step = (
@@ -310,11 +308,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
 
         except Exception as e:
             logger.error("Verification failed: %s", e)
-            return {
-                "success": False,
-                "message": str(e),
-                "verification_id": self.verification_id,
-            }
+            return self._verification_failure(e)
 
 
 def main():

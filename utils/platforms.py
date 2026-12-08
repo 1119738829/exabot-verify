@@ -57,6 +57,13 @@ def normalize_service(service: Optional[str]) -> str:
     return SERVICE_ALIASES.get(value, value)
 
 
+# Task types understood by the solver ("auto" detects from the site key).
+VALID_TASK_TYPES = ("auto", "hcaptcha", "turnstile", "recaptcha")
+
+# Canonical services that have an implementation in utils/captcha_solver.py.
+SUPPORTED_CAPTCHA_SERVICES = frozenset(SERVICE_ALIASES.values())
+
+
 # Service specific API key environment variables (they take precedence over the
 # generic CAPTCHA_API_KEY). Kept next to the registry so every service is listed
 # in exactly one place.
@@ -250,6 +257,12 @@ def get_captcha_service(key: Optional[str] = None) -> str:
     return normalize_service(os.getenv("CAPTCHA_SERVICE"))
 
 
+def normalize_task_type(value: Optional[str]) -> str:
+    """Return a valid CAPTCHA task type (``auto`` when unset/invalid)."""
+    task_type = (value or "auto").strip().lower()
+    return task_type if task_type in VALID_TASK_TYPES else "auto"
+
+
 def get_sitekey(key: Optional[str] = None) -> str:
     """Return the CAPTCHA site key for a platform."""
     platform = get_platform(key) if key else None
@@ -271,6 +284,50 @@ def get_captcha_page_url(key: Optional[str] = None) -> str:
         os.getenv("SHEERID_CAPTCHA_PAGE_URL")
         or "https://services.sheerid.com/verify/"
     ).strip()
+
+
+def get_captcha_task_type(key: Optional[str] = None) -> str:
+    """Return the configured CAPTCHA task type for a platform.
+
+    Per-platform ``CAPTCHA_TASK_TYPE_<SUFFIX>`` wins over the global
+    ``CAPTCHA_TASK_TYPE``. The value is normalised so a typo falls back to
+    ``auto`` instead of sending an unsupported task type to the provider.
+    """
+    platform = get_platform(key) if key else None
+    if platform:
+        value = (os.getenv(f"CAPTCHA_TASK_TYPE_{platform.env_suffix}") or "").strip()
+        if value:
+            return normalize_task_type(value)
+    return normalize_task_type(os.getenv("CAPTCHA_TASK_TYPE"))
+
+
+def get_captcha_page_action(key: Optional[str] = None) -> str:
+    """Return the reCAPTCHA v3 action for a platform.
+
+    Per-platform ``CAPTCHA_PAGE_ACTION_<SUFFIX>`` wins over
+    ``CAPTCHA_PAGE_ACTION`` and the historical ``verify`` default.
+    """
+    platform = get_platform(key) if key else None
+    if platform:
+        value = (
+            os.getenv(f"CAPTCHA_PAGE_ACTION_{platform.env_suffix}") or ""
+        ).strip()
+        if value:
+            return value
+    return (os.getenv("CAPTCHA_PAGE_ACTION") or "verify").strip()
+
+
+def captcha_service_env_names(service: str) -> Tuple[str, ...]:
+    """Return the environment variables that can supply a service API key."""
+    service = normalize_service(service)
+    names = []
+    if service:
+        names.append(f"CAPTCHA_API_KEY_{service.upper().replace('-', '_')}")
+        for env_name, env_service in SERVICE_KEY_ENV_VARS:
+            if env_service == service:
+                names.append(env_name)
+    names.append("CAPTCHA_API_KEY")
+    return tuple(names)
 
 
 def get_api_key(service: str, platform_key: Optional[str] = None) -> str:
@@ -323,10 +380,16 @@ def platform_for_verification_type(verification_type: str) -> Optional[Platform]
 
 
 def is_captcha_ready(platform_key: Optional[str] = None) -> bool:
-    """Return True when automatic CAPTCHA solving is fully configured."""
+    """Return True when automatic CAPTCHA solving is fully configured.
+
+    A configured service alone is not enough: the service must have an
+    implementation and an API key and site key must resolve, otherwise every
+    verification would silently fall back to a request without a token.
+    """
     service = get_captcha_service(platform_key)
     return bool(
         service
+        and service in SUPPORTED_CAPTCHA_SERVICES
         and get_api_key(service, platform_key)
         and get_sitekey(platform_key)
     )
@@ -372,10 +435,16 @@ def describe_platforms() -> List[Dict]:
                 "program_id_env": platform.program_id_env,
                 "valid_program_id": is_valid_program_id(program_id),
                 "captcha_service": service or "(disabled)",
+                "captcha_service_supported": bool(
+                    service and service in SUPPORTED_CAPTCHA_SERVICES
+                ),
                 "captcha_api_key_set": bool(
                     service and get_api_key(service, platform.key)
                 ),
                 "captcha_sitekey_set": bool(sitekey),
+                "captcha_task_type": get_captcha_task_type(platform.key),
+                "captcha_page_url": get_captcha_page_url(platform.key),
+                "captcha_ready": is_captcha_ready(platform.key),
             }
         )
     return descriptions
