@@ -86,9 +86,9 @@ ASK_DETAILS_AGAIN = (
 )
 
 ASK_CODE = (
-    "📧 SheerID sent a code to {email}\n\n"
+    "📧 SheerID sent its email to {email}\n\n"
     "Open that inbox and send the bot the link from the SheerID email.\n"
-    "You can also send the code alone.\n"
+    "If the mail shows a code instead, send the code alone.\n"
     "Paste the whole email text if the link is broken.\n\n"
     "If the mail is not there: open the SheerID link in a browser and press "
     "'Resend email'. Also check the Spam folder.\n\n"
@@ -103,16 +103,25 @@ ASK_CODE_AGAIN = (
 )
 
 # A link that was already waiting at the email step keeps the address from its
-# earlier try. SheerID sent that code there and does not mail the new address,
-# so the user must ask for a new code from the link page itself.
+# earlier try when SheerID refuses the new one. Then only that inbox can finish
+# the link, so the user is told where it went.
 ASK_CODE_OLD_LINK = (
-    "⚠️ This link was already waiting for an email code before this run.\n"
-    "SheerID sent that code to: {address}\n"
-    "It will not send a new one to {email} by itself.\n\n"
+    "⚠️ This link was already waiting for an email before this run, and SheerID "
+    "did not move it to the new address.\n"
+    "Its email went to: {address}\n"
+    "The address from this run ({email}) gets no mail from this link.\n\n"
     "If you can open that inbox: open the SheerID link in a browser, "
-    "press 'Resend email', then send me the new code.\n"
+    "press 'Resend email', then send me the link from that email.\n"
     "If you cannot: open the offer page again for a new link.\n\n"
     "The bot waits up to {minutes} minutes."
+)
+# Shown when the link already waited at the email step before the user sends
+# an address: the bot then asks SheerID to move that loop to the new address.
+EMAIL_STEP_NOTE = (
+    "\n\n⚠️ This link already waited for an email before.\n"
+    "Send the address you can open now: the bot asks SheerID to send its email "
+    "there again. If SheerID refuses, that link keeps the older address and a "
+    "new link from the offer page is the only way."
 )
 
 
@@ -275,12 +284,12 @@ async def verify7_command(
         "name": {"first_name": name["first_name"], "last_name": name["last_name"]},
     }
     local = _local_part(name["first_name"], name["last_name"])
-    await update.message.reply_text(
-        f"Verification ID: {verification_id}\n\n"
-        + ASK_DETAILS.format(
-            first_name=name["first_name"], last_name=name["last_name"], local=local
-        )
+    reply = ASK_DETAILS.format(
+        first_name=name["first_name"], last_name=name["last_name"], local=local
     )
+    if OneVerifier.link_step(verification_id) == "emailLoop":
+        reply += EMAIL_STEP_NOTE
+    await update.message.reply_text(f"Verification ID: {verification_id}\n\n" + reply)
 
 
 async def manual_email_reply(
@@ -412,7 +421,7 @@ async def _run(
         if getattr(verifier, "email_loop_preexisting", False):
             text = ASK_CODE_OLD_LINK.format(
                 address=getattr(verifier, "email_loop_address", "")
-                or "the address used in the earlier try",
+                or "an inbox from the earlier try, which this run cannot name",
                 email=details["email"],
                 minutes=CODE_WAIT_SECONDS // 60,
             )

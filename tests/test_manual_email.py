@@ -111,6 +111,10 @@ class FakeVerifier:
     def link_problem(verification_id):
         return None
 
+    @staticmethod
+    def link_step(verification_id):
+        return ""
+
     def verify(self, first_name=None, last_name=None, email=None, **kwargs):
         type(self).seen = {
             "first_name": first_name,
@@ -220,6 +224,9 @@ class Verify7CommandTests(unittest.TestCase):
         patcher = mock.patch.object(manual.OneVerifier, "link_problem", return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
+        step = mock.patch.object(manual.OneVerifier, "link_step", return_value="")
+        step.start()
+        self.addCleanup(step.stop)
 
     def _session(self):
         return {"url": URL, "verification_id": "cafe1234", "chat_id": 555, "awaiting": None}
@@ -234,6 +241,16 @@ class Verify7CommandTests(unittest.TestCase):
         # The bot offers one name, so the user only has to make the address.
         self.assertTrue(session["name"]["first_name"])
         self.assertIn(session["name"]["first_name"], update.message.replies[0])
+
+    def test_a_link_at_the_email_step_says_so_at_once(self):
+        update = FakeUpdate()
+        with mock.patch.object(
+            manual.OneVerifier, "link_step", return_value="emailLoop"
+        ):
+            asyncio.run(manual.verify7_command(update, FakeContext([URL]), FakeDB()))
+
+        self.assertIn("already waited for an email", update.message.replies[0])
+        self.assertIn("asks SheerID to send its email", update.message.replies[0])
 
     def test_no_credit_is_taken_before_the_details(self):
         db = FakeDB()
@@ -431,7 +448,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(db.balance, 8)
         self.assertIn("a@b.edu.pl", context.bot.sent[0])
         self.assertIn("a@b.edu.pl", context.bot.sent[1])
-        self.assertIn("SheerID sent a code", context.bot.sent[1])
+        self.assertIn("SheerID sent its email", context.bot.sent[1])
 
     def test_an_old_link_says_where_its_code_went(self):
         """A link already at the email step keeps its earlier address."""

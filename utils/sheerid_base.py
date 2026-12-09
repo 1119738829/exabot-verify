@@ -555,6 +555,36 @@ class BaseSheerIDVerifier:
         report("Opened a temporary mailbox for the SheerID email step.")
         return self.inbox.address
 
+    def _override_email_loop_address(self, address: str) -> Optional[Dict]:
+        """Ask SheerID to send an open loop's email to another address.
+
+        ``POST /step/emailLoop/emailAddressOverride`` is the documented way to
+        replace the address of a loop that is already open, and it needs no API
+        token. SheerID checks the address domain before it sends the message.
+        The response is returned when it is accepted (the loop may even be
+        complete), and ``None`` when it is refused, so the caller keeps the
+        earlier address and its code.
+        """
+        report(f"Asking SheerID to send its email to {address}.")
+        try:
+            data, status = self._request(
+                "POST",
+                self._step_url("emailLoop") + "/emailAddressOverride",
+                {"emailAddress": address},
+            )
+        except Exception as exc:
+            logger.warning("The email address override failed: %s", exc)
+            return None
+        if 200 <= (status or 0) < 300 and isinstance(data, dict) and not self._error_ids(data):
+            return data
+        logger.warning(
+            "SheerID refused the new email-loop address %s (HTTP %s, errorIds=%s)",
+            address,
+            status,
+            ", ".join(self._error_ids(data)) or "none",
+        )
+        return None
+
     def _complete_email_loop(self) -> Dict:
         """Read SheerID's email and submit its token, like a human click.
 
@@ -766,6 +796,22 @@ class BaseSheerIDVerifier:
             logger.info("Link pre-check skipped (%s)", exc)
             return None
 
+    @classmethod
+    def link_step(cls, verification_id: str) -> str:
+        """Return the step SheerID reports for a link, or '' when unknown.
+
+        A command uses this before it asks its user for details, so a link that
+        already waits at the email step can be named in the first message.
+        """
+        try:
+            with cls(verification_id) as verifier:
+                state, _ = verifier._verification_state()
+                step = state.get("currentStep") if isinstance(state, dict) else None
+                return step if isinstance(step, str) else ""
+        except Exception as exc:
+            logger.info("Link step check skipped (%s)", exc)
+            return ""
+
     def _link_problem_from_state(self, allow_email_loop: bool = False) -> Optional[str]:
         """Return a user message when the link is already done or dead."""
         state, status = self._verification_state()
@@ -884,13 +930,35 @@ class BaseSheerIDVerifier:
             # code; otherwise it is cancelled here as well.
             if self.email_token_provider is not None:
                 logger.info("SheerID is already at 'emailLoop'; asking for its code")
-                self.email_loop_preexisting = True
-                self.email_loop_address = self.address_in_state(state)
-                logger.info(
-                    "The link waited at the email step before this run; its code "
-                    "went to %s",
-                    self.email_loop_address or "an earlier address",
+                requested = ""
+                if isinstance(body, dict):
+                    value = body.get("email")
+                    requested = value.strip() if isinstance(value, str) else ""
+                # The loop keeps the address of the earlier try, so SheerID does
+                # not mail the address submitted now. The override moves the
+                # loop to it, and only a refused override keeps the old address.
+                moved = (
+                    self._override_email_loop_address(requested)
+                    if requested
+                    else None
                 )
+                if moved is not None:
+                    self.email_loop_address = requested
+                    logger.info(
+                        "SheerID moved the email loop to %s (currentStep=%s)",
+                        requested,
+                        moved.get("currentStep"),
+                    )
+                    if moved.get("currentStep") != "emailLoop":
+                        return moved, status
+                else:
+                    self.email_loop_preexisting = True
+                    self.email_loop_address = self.address_in_state(state)
+                    logger.info(
+                        "The link waited at the email step before this run and "
+                        "SheerID kept its address; its code went to %s",
+                        self.email_loop_address or "an earlier address",
+                    )
                 return self._complete_email_loop(), status
             logger.info("SheerID is already at 'emailLoop'; cancelling it")
             return self._skip_email_loop(), status

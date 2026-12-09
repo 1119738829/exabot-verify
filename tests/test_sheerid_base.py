@@ -144,6 +144,75 @@ class EmailTokenProviderTests(unittest.TestCase):
         self.assertTrue(verifier.email_loop_preexisting)
         self.assertEqual(verifier.email_loop_address, "old.student@soma.edu.pl")
 
+    def test_a_new_address_is_used_for_a_link_already_at_the_loop(self):
+        """The override moves the open loop, so its email goes to the user."""
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+        verifier._verification_state = lambda: ({"currentStep": "emailLoop"}, 200)
+
+        def fake_request(method, url, body=None):
+            self.calls.append((method, url, body))
+            if url.endswith("/emailAddressOverride"):
+                return {"currentStep": "emailLoop", "canResendEmailLoop": True}, 200
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+
+        verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"email": "new.student@soma.edu.pl"}
+        )
+
+        self.assertEqual(
+            self.calls[0][2], {"emailAddress": "new.student@soma.edu.pl"}
+        )
+        self.assertFalse(verifier.email_loop_preexisting)
+        self.assertEqual(verifier.email_loop_address, "new.student@soma.edu.pl")
+
+    def test_a_refused_override_keeps_the_old_link_address(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+        verifier._verification_state = lambda: (
+            {
+                "currentStep": "emailLoop",
+                "collectStepData": {"email": "old.student@soma.edu.pl"},
+            },
+            200,
+        )
+
+        def fake_request(method, url, body=None):
+            self.calls.append((method, url, body))
+            if url.endswith("/emailAddressOverride"):
+                return {"currentStep": "emailLoop", "errorIds": ["invalidField"]}, 400
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+
+        data, _ = verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"email": "new.student@soma.edu.pl"}
+        )
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertTrue(verifier.email_loop_preexisting)
+        self.assertEqual(verifier.email_loop_address, "old.student@soma.edu.pl")
+
+    def test_an_override_that_finishes_the_loop_needs_no_code(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "never asked"
+        verifier._verification_state = lambda: ({"currentStep": "emailLoop"}, 200)
+
+        def fake_request(method, url, body=None):
+            self.calls.append((method, url, body))
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+
+        data, _ = verifier.submit_collect_step(
+            "collectStudentPersonalInfo", {"email": "new.student@soma.edu.pl"}
+        )
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertEqual(len(self.calls), 1)
+
     def test_a_new_run_is_not_marked_old(self):
         verifier = self._verifier()
         verifier.email_token_provider = lambda: "abc123"
