@@ -142,6 +142,15 @@ def _step_failure_message(result: dict) -> str:
     """Name the SheerID step that failed and the evidence it returned."""
     details = result.get("step_error") or {}
     step = details.get("step") or "SheerID step"
+    if str(step) == "Start verification":
+        # The link is closed and SheerID will not let the bot start a new
+        # verification, so the raw status and errorIds add nothing.
+        return (
+            "❌ This SheerID link is closed\n"
+            f"{_short_reason(result.get('message') or '')}\n\n"
+            "No automatic retry was made.\n\n"
+            f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee."
+        )
     status = details.get("http_status")
     current = details.get("current_step") or "unknown"
     error_ids = ", ".join(details.get("error_ids") or []) or "none"

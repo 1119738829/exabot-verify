@@ -1,5 +1,4 @@
 """Base SheerID Verifier - Shared logic for all verification modules."""
-import copy
 import json
 import logging
 import random
@@ -63,11 +62,6 @@ class BaseSheerIDVerifier:
     # for document review.
     MAX_UPLOAD_BYTES = 10_000_000
     SUPPORTED_UPLOAD_MIME_TYPES = ("image/png", "image/jpeg", "application/pdf")
-    # A verificationId is short-lived: SheerID's docs say a verification must
-    # be submitted "any time before the verification expires". A link handed to
-    # the bot can be hours old and already closed, so anything older than this
-    # is not reused.
-    MAX_VERIFICATION_AGE_SECONDS = 30 * 60
 
     def __init__(
         self,
@@ -650,26 +644,16 @@ class BaseSheerIDVerifier:
         )
         return None, status
 
-    @staticmethod
-    def _verification_age_seconds(state: Optional[Dict]) -> Optional[float]:
-        """Return how long ago SheerID created this verification, in seconds."""
-        if not isinstance(state, dict):
-            return None
-        created = state.get("created")
-        if not isinstance(created, (int, float)) or created <= 0:
-            return None
-        seconds = created / 1000.0 if created > 1e11 else float(created)
-        return max(0.0, time.time() - seconds)
-
     def _unusable_session_reason(
         self, state: Optional[Dict], status: Optional[int]
     ) -> Optional[Tuple[str, str]]:
         """Explain why an existing verification cannot be continued.
 
-        ``None`` means the verification is usable. A missing verification
-        (404), one SheerID closed with ``currentStep: error``, or one whose
-        ``created`` timestamp is older than ``MAX_VERIFICATION_AGE_SECONDS`` is
-        replaced by a fresh verification instead of being reused.
+        ``None`` means the verification is usable. Only a verification SheerID
+        no longer knows (404) or one it closed with ``currentStep: error`` is
+        unusable. The age of the verification is not a reason to stop: an old
+        link that SheerID still accepts is submitted normally, because the bot
+        cannot create a replacement (see ``_start_fresh_verification``).
         """
         if state is None:
             if status == 404:
@@ -689,67 +673,40 @@ class BaseSheerIDVerifier:
                 "error",
                 f"SheerID closed this verification after an earlier failure ({detail})",
             )
-        age = self._verification_age_seconds(state)
-        if age is not None and age > self.MAX_VERIFICATION_AGE_SECONDS:
-            return (
-                "stale",
-                f"the verification was created {int(age // 60)} minutes ago and its session has expired",
-            )
         return None
 
     def _start_fresh_verification(
-        self, collect_step: str, body: Dict, reason: str
+        self,
+        collect_step: str,
+        body: Dict,
+        reason: str,
+        http_status: Optional[int] = None,
+        error_ids: Optional[Sequence[str]] = None,
     ) -> Tuple[Dict, int]:
-        """Start a new verification through the documented program endpoint.
+        """Stop with a clear reason when the link cannot be continued.
 
-        ``POST /verification/program/{programId}/step/{collectStep}`` starts a
-        verification and submits the personal info in one request (SheerID
-        documents it as equivalent to creating a verification and then
-        submitting that step), so a dead or reused link does not end the whole
-        attempt with ``invalidStep``.
+        A new verification can only be started with a SheerID API token. Both
+        ``POST /rest/v2/verification`` and
+        ``POST /rest/v2/verification/program/{programId}/step/{step}`` answer
+        ``401 invalidApiToken`` for a browser link, so the bot cannot create
+        one. Asking anyway only adds a confusing 401 to the log and hides the
+        real cause, so the attempt stops here and the user is asked for a new
+        link from the offer page.
         """
-        if not self.program_id:
-            raise SheerIDStepError(
-                f"The verification cannot be continued ({reason}) and no program id is configured to start a new one",
-                step="Start verification",
-                current_step="error",
-            )
-        old_id = self.verification_id
-        report(
-            "The SheerID link cannot be continued "
-            f"({reason}); starting a new verification for the same program."
-        )
-        fresh_body = copy.deepcopy(body)
-        metadata = fresh_body.get("metadata")
-        if isinstance(metadata, dict):
-            metadata.pop("verificationId", None)
-            referer = metadata.get("refererUrl")
-            if isinstance(referer, str) and "verificationId=" in referer:
-                metadata["refererUrl"] = f"{self.base_url}/verify/{self.program_id}/"
-        url = (
-            f"{self.base_url}/rest/v2/verification/program/{self.program_id}"
-            f"/step/{collect_step}"
-        )
-        payload, status = self._request("POST", url, fresh_body)
-        self._require_step_success("Starting a new verification", payload, status)
-        new_id = payload.get("verificationId") if isinstance(payload, dict) else None
-        if not new_id:
-            raise self._step_error(
-                "Starting a new verification",
-                payload,
-                status,
-                reason="SheerID did not return a verificationId",
-            )
-        self.previous_verification_id = old_id
-        self.verification_id = new_id
-        self.session_replacement_reason = reason
-        logger.info(
-            "Replaced verification %s with a fresh verification %s (%s)",
-            old_id,
-            new_id,
+        logger.warning(
+            "Verification %s cannot be continued (%s); a new link is needed",
+            self.verification_id,
             reason,
         )
-        return payload, status
+        raise SheerIDStepError(
+            f"The SheerID link cannot be continued: {reason}. "
+            "Open the offer page again to get a new verification link, then run "
+            "the command with it.",
+            step="Start verification",
+            http_status=http_status,
+            error_ids=error_ids,
+            current_step="error",
+        )
 
     def submit_collect_step(self, collect_step: str, body: Dict) -> Tuple[Dict, int]:
         """Submit the personal-info step only to a verification that wants it.
@@ -773,7 +730,13 @@ class BaseSheerIDVerifier:
             return state, status
         problem = self._unusable_session_reason(state, status)
         if problem:
-            return self._start_fresh_verification(collect_step, body, problem[1])
+            return self._start_fresh_verification(
+                collect_step,
+                body,
+                problem[1],
+                http_status=status,
+                error_ids=self._error_ids(state) if isinstance(state, dict) else None,
+            )
         if current and current != collect_step:
             raise SheerIDStepError(
                 f"Not submitting '{collect_step}': SheerID expects '{current}' first",
