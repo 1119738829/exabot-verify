@@ -192,6 +192,7 @@ def _step_failure_message(result: dict) -> str:
             "  • Do not click the link from the SheerID email; copy and paste it.",
             "  • If you already clicked it, press 'Resend email' and use the new one.",
             "  • Use an inbox you can open (not a disposable/temporary one).",
+            "  • If you run many requests from a server, set SHEERID_PROXY to a residential proxy.",
             "  • wait at least 24 hours, then open a brand-new offer link.",
             "  • Do not send the same link again.",
         ]
