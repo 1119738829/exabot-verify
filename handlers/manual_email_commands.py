@@ -47,15 +47,17 @@ _sessions: Dict[int, dict] = {}
 
 ASK_DETAILS = (
     "✅ Link accepted. Nothing was charged yet.\n\n"
-    "Send the name and the email address to write on the student card.\n\n"
-    "Format: name | email\n"
-    "Example: Alina Trak | alina.trak@campus.agp.edu.pl\n\n"
-    "You can send only the part after the @. The bot builds the rest:\n"
-    "Example: Alina Trak | @soma.edu.pl\n"
-    "This becomes alina.trak@soma.edu.pl\n\n"
+    "The name for the student card is: {first_name} {last_name}\n"
+    "You can make the email address for this name and send it to the bot.\n\n"
+    "Send the email address:\n"
+    "alina.trak@campus.agp.edu.pl\n\n"
+    "Or send only the part after the @, and the bot builds the rest:\n"
+    "@soma.edu.pl  →  {local}@soma.edu.pl\n\n"
+    "If you want a different name, send your own name first:\n"
+    "Your Name | your.address@school.edu.pl\n\n"
     "The address must be an inbox you can open. SheerID sends a code to it, "
     "and the bot asks you for that code.\n\n"
-    f"Cost: {COST} credit(s), taken when you send the details."
+    f"Cost: {COST} credit(s), taken when you send the address."
 )
 
 ASK_DETAILS_AGAIN = (
@@ -91,8 +93,14 @@ def build_address(email_part: str, first_name: str, last_name: str) -> Optional[
     return part.lower() if EMAIL.match(part) else None
 
 
-def parse_details(text: str) -> Optional[Dict[str, str]]:
-    """Read 'First Last | email', 'email | First Last', or an email alone."""
+def parse_details(
+    text: str, default_first: str = "", default_last: str = ""
+) -> Optional[Dict[str, str]]:
+    """Read 'First Last | email', 'email | First Last', or an email alone.
+
+    The name is optional: the bot already offered one in its first message, so
+    an address alone keeps that name.
+    """
     parts = [part.strip() for part in re.split(r"[|,;]", text or "") if part.strip()]
     if not parts or len(parts) > 2:
         return None
@@ -112,6 +120,8 @@ def parse_details(text: str) -> Optional[Dict[str, str]]:
     words = [word for word in re.split(r"\s+", name_part) if word]
     first_name = words[0] if words else ""
     last_name = " ".join(words[1:])
+    if not first_name:
+        first_name, last_name = default_first.strip(), default_last.strip()
     if not first_name:
         # A full address was given without a name: pick one, as the other
         # commands do. A bare '@domain' still needs the name from the user.
@@ -156,7 +166,8 @@ async def verify7_command(
     if not context.args:
         await update.message.reply_text(
             "Usage: /verify7 <SheerID URL>\n\n"
-            "This command writes your own email address on the student card.\n"
+            "Gemini One Pro only. This command writes a name the bot picks and "
+            "your own email address on the student card.\n"
             "When SheerID sends a code to that inbox, the bot asks you for it.\n\n"
             f"Cost: {COST} credit(s)."
         )
@@ -184,15 +195,21 @@ async def verify7_command(
         await update.message.reply_text(problem)
         return
 
+    name = NameGenerator.generate()
     _sessions[user_id] = {
         "url": url,
         "verification_id": verification_id,
         "chat_id": update.effective_chat.id,
         "awaiting": "details",
         "code_queue": None,
+        "name": {"first_name": name["first_name"], "last_name": name["last_name"]},
     }
+    local = _local_part(name["first_name"], name["last_name"])
     await update.message.reply_text(
-        f"Verification ID: {verification_id}\n\n{ASK_DETAILS}"
+        f"Verification ID: {verification_id}\n\n"
+        + ASK_DETAILS.format(
+            first_name=name["first_name"], last_name=name["last_name"], local=local
+        )
     )
 
 
@@ -235,7 +252,10 @@ async def manual_email_reply(
         await update.message.reply_text("Code received. Finishing the verification...")
         return
 
-    details = parse_details(text)
+    name = session.get("name") or {}
+    details = parse_details(
+        text, name.get("first_name", ""), name.get("last_name", "")
+    )
     if not details:
         await update.message.reply_text(ASK_DETAILS_AGAIN)
         return

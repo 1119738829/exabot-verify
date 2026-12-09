@@ -212,11 +212,15 @@ class Verify7CommandTests(unittest.TestCase):
         self.addCleanup(patcher.stop)
 
     def test_the_link_is_accepted_and_the_details_are_asked(self):
-        asyncio.run(manual.verify7_command(FakeUpdate(), FakeContext([URL]), FakeDB()))
+        update = FakeUpdate()
+        asyncio.run(manual.verify7_command(update, FakeContext([URL]), FakeDB()))
 
         session = manual._sessions[100]
         self.assertEqual(session["awaiting"], "details")
         self.assertEqual(session["verification_id"], "cafe1234")
+        # The bot offers one name, so the user only has to make the address.
+        self.assertTrue(session["name"]["first_name"])
+        self.assertIn(session["name"]["first_name"], update.message.replies[0])
 
     def test_no_credit_is_taken_before_the_details(self):
         db = FakeDB()
@@ -366,6 +370,51 @@ class DetailsReplyTests(unittest.TestCase):
 
         self.assertEqual(started["email"], "alina.trak@campus.agp.edu.pl")
         self.assertNotIn(100, manual._sessions)
+
+    def _session(self):
+        return {
+            "url": URL,
+            "verification_id": "cafe1234",
+            "chat_id": 555,
+            "awaiting": "details",
+            "code_queue": None,
+            "name": {"first_name": "Alina", "last_name": "Trak"},
+        }
+
+    def _details_sent(self, text):
+        started = {}
+
+        async def fake_run(update, context, db, session, details):
+            started.update(details)
+
+        manual._sessions[100] = self._session()
+        update = FakeUpdate(text=text)
+
+        async def scenario():
+            with mock.patch.object(manual, "_run", fake_run):
+                await manual.manual_email_reply(update, FakeContext(), FakeDB())
+                await asyncio.sleep(0)
+
+        asyncio.run(scenario())
+        return started
+
+    def test_the_offered_name_is_used_for_an_address_alone(self):
+        started = self._details_sent("new.student@soma.edu.pl")
+
+        self.assertEqual(started["first_name"], "Alina")
+        self.assertEqual(started["last_name"], "Trak")
+        self.assertEqual(started["email"], "new.student@soma.edu.pl")
+
+    def test_the_offered_name_builds_a_domain_only_address(self):
+        started = self._details_sent("@soma.edu.pl")
+
+        self.assertEqual(started["email"], "alina.trak@soma.edu.pl")
+
+    def test_the_user_name_replaces_the_offered_name(self):
+        started = self._details_sent("Omar Said | omar.said@soma.edu.pl")
+
+        self.assertEqual(started["first_name"], "Omar")
+        self.assertEqual(started["last_name"], "Said")
 
     def test_a_message_without_a_session_is_ignored(self):
         update = FakeUpdate(text="hello")
