@@ -27,6 +27,7 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 | `/verify4` | Bolt.new Teacher | Teacher Verification | ⛔ Closed (offer ended) |
 | `/verify5` | YouTube Premium Student | Student Verification | ✅ Complete |
 | `/verify6` | ChatGPT Military | Military Verification | ✅ Complete |
+| `/verify7` | Gemini One Pro | Student Verification with your own email inbox | ✅ Complete |
 
 > **⚠️ Important**: SheerID `programId` values are updated periodically. Each platform can be
 > updated independently - set `SHEERID_PROGRAM_ID_<PLATFORM>` in `.env` or use the admin

@@ -3,7 +3,7 @@ import json
 import logging
 import random
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
@@ -105,6 +105,10 @@ class BaseSheerIDVerifier:
         # inbox hold the message, because the mail goes to the address that was
         # just submitted.
         self._email_submitted_now = False
+        # Optional source of the emailed code. When set, the bot asks its user
+        # for the code instead of reading a disposable inbox, so a real school
+        # mailbox the user owns can finish the step.
+        self.email_token_provider: Optional[Callable[[], Optional[str]]] = None
 
     @property
     def http_client(self) -> httpx.Client:
@@ -530,6 +534,21 @@ class BaseSheerIDVerifier:
         cancel request is tried, so a program that allows the cancel still
         finishes.
         """
+        if self.email_token_provider is not None:
+            report("Asking the user for the code SheerID sent to their inbox.")
+            token = self.email_token_provider()
+            if not token:
+                raise self._step_error(
+                    "Email loop code",
+                    {"currentStep": "emailLoop"},
+                    None,
+                    reason=(
+                        "the SheerID email code was not received from the user in time; "
+                        "the verification is still open and can be finished with a new code"
+                    ),
+                )
+            report("SheerID email code received from the user; submitting it.")
+            return self._submit_email_token(token)
         if self.inbox is not None:
             report("Waiting for the SheerID email in the temporary inbox.")
             token = self.inbox.wait_for_token(
@@ -540,30 +559,33 @@ class BaseSheerIDVerifier:
             )
             if token:
                 report("SheerID email received; submitting its code.")
-                data, status = self._request(
-                    "POST", self._step_url("emailLoop"), {"emailToken": token}
-                )
-                current = data.get("currentStep") if isinstance(data, dict) else None
-                if self._step_succeeded(data, status) and current != "emailLoop":
-                    logger.info("Email loop completed; verification is at %s", current)
-                    return data
-                logger.warning(
-                    "SheerID refused the emailed token (HTTP %s, currentStep=%s, "
-                    "errorIds=%s)",
-                    status,
-                    current,
-                    ", ".join(self._error_ids(data)) or "none",
-                )
-                raise self._step_error(
-                    "Email loop code",
-                    data,
-                    status,
-                    reason="SheerID rejected the code from its own email",
-                )
+                return self._submit_email_token(token)
             logger.warning(
                 "No SheerID email arrived; falling back to the email-loop cancel"
             )
         return self._skip_email_loop()
+
+    def _submit_email_token(self, token: str) -> Dict:
+        """Send one emailed token to SheerID, like a click on the email link."""
+        data, status = self._request(
+            "POST", self._step_url("emailLoop"), {"emailToken": token}
+        )
+        current = data.get("currentStep") if isinstance(data, dict) else None
+        if self._step_succeeded(data, status) and current != "emailLoop":
+            logger.info("Email loop completed; verification is at %s", current)
+            return data
+        logger.warning(
+            "SheerID refused the emailed token (HTTP %s, currentStep=%s, errorIds=%s)",
+            status,
+            current,
+            ", ".join(self._error_ids(data)) or "none",
+        )
+        raise self._step_error(
+            "Email loop code",
+            data,
+            status,
+            reason="SheerID rejected the code from its own email",
+        )
 
     def _skip_email_loop(self) -> Dict:
         """Cancel SheerID's email loop so the upload step can start.

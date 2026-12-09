@@ -1,7 +1,7 @@
 """Tests that every command (including the payment process) is registered."""
 import unittest
 
-from telegram.ext import Application, MessageHandler, PreCheckoutQueryHandler
+from telegram.ext import Application, MessageHandler, PreCheckoutQueryHandler, filters
 
 from bot import register_handlers
 
@@ -68,6 +68,7 @@ class RegistrationTests(unittest.TestCase):
             "verify4",
             "verify5",
             "verify6",
+            "verify7",
             "getv4code",
             "check",
             "addbalance",
@@ -89,8 +90,16 @@ class RegistrationTests(unittest.TestCase):
 
     def test_payment_handlers_are_unique(self):
         handlers = all_registered_handlers(self.application)
+        # One text handler answers /verify7's questions; the payment handler
+        # only matches SUCCESSFUL_PAYMENT, so both are needed.
         self.assertEqual(sum(isinstance(h, PreCheckoutQueryHandler) for h in handlers), 1)
-        self.assertEqual(sum(isinstance(h, MessageHandler) for h in handlers), 1)
+        self.assertEqual(
+            sum(
+                isinstance(h, MessageHandler) and h.filters is filters.SUCCESSFUL_PAYMENT
+                for h in handlers
+            ),
+            1,
+        )
 
 
 if __name__ == "__main__":

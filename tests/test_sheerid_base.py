@@ -1,7 +1,7 @@
 """Tests for the shared SheerID verifier base class."""
 import unittest
 
-from utils.sheerid_base import BaseSheerIDVerifier
+from utils.sheerid_base import BaseSheerIDVerifier, SheerIDStepError
 
 
 class ParseVerificationIdTests(unittest.TestCase):
@@ -92,6 +92,41 @@ class LifecycleTests(unittest.TestCase):
                 )
             # Non-error payloads must not raise
             verifier._check_step_error({"currentStep": "docUpload"}, "Step 2")
+
+
+class EmailTokenProviderTests(unittest.TestCase):
+    """The code the user sends finishes the email step, not an inbox."""
+
+    def _verifier(self):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        self.calls = []
+
+        def fake_request(method, url, body=None):
+            self.calls.append((method, url, body))
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+        return verifier
+
+    def test_the_user_code_is_submitted(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+
+        data = verifier._complete_email_loop()
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertEqual(self.calls[0][2], {"emailToken": "abc123"})
+
+    def test_no_code_in_time_is_explained(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: None
+
+        with self.assertRaises(SheerIDStepError) as caught:
+            verifier._complete_email_loop()
+
+        self.assertIn("not received from the user", str(caught.exception))
+        self.assertEqual(self.calls, [])
 
 
 class LinkProblemTests(unittest.TestCase):

@@ -29,6 +29,10 @@ from handlers.verify_commands import (
     getV4Code_command,
     check_command,
 )
+from handlers.manual_email_commands import (
+    verify7_command,
+    manual_email_reply,
+)
 from handlers.admin_commands import (
     addbalance_command,
     block_command,
@@ -104,6 +108,7 @@ def register_handlers(application: Application, db: Database) -> None:
     application.add_handler(CommandHandler("verify4", partial(verify4_command, db=db)))
     application.add_handler(CommandHandler("verify5", partial(verify5_command, db=db)))
     application.add_handler(CommandHandler("verify6", partial(verify6_command, db=db)))
+    application.add_handler(CommandHandler("verify7", partial(verify7_command, db=db)))
     application.add_handler(CommandHandler("getV4Code", partial(getV4Code_command, db=db)))
     application.add_handler(CommandHandler("check", partial(check_command, db=db)))
 
@@ -131,6 +136,14 @@ def register_handlers(application: Application, db: Database) -> None:
     application.add_handler(PreCheckoutQueryHandler(partial(precheckout_callback, db=db)))
     application.add_handler(
         MessageHandler(filters.SUCCESSFUL_PAYMENT, partial(successful_payment_handler, db=db))
+    )
+    # Registered last: it answers the questions /verify7 asks. Every command
+    # handler above is checked first, so normal commands are not swallowed.
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT & ~filters.SUCCESSFUL_PAYMENT,
+            partial(manual_email_reply, db=db),
+        )
     )
 
 
