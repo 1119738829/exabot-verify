@@ -118,6 +118,71 @@ class EmailTokenProviderTests(unittest.TestCase):
         self.assertEqual(data["currentStep"], "docUpload")
         self.assertEqual(self.calls[0][2], {"emailToken": "abc123"})
 
+    def test_a_link_already_at_the_loop_uses_the_code(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+        verifier._verification_state = lambda: ({"currentStep": "emailLoop"}, 200)
+
+        data, _ = verifier.submit_collect_step("collectStudentPersonalInfo", {})
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertEqual(self.calls[0][2], {"emailToken": "abc123"})
+
+    def test_the_second_field_name_is_tried(self):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        seen = []
+
+        def fake_request(method, url, body=None):
+            seen.append(body)
+            if "emailToken" in body:
+                return {"currentStep": "emailLoop", "errorIds": ["invalidStep"]}, 400
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+
+        data = verifier._submit_email_token("abc123")
+
+        self.assertEqual(data["currentStep"], "docUpload")
+        self.assertEqual(seen, [{"emailToken": "abc123"}, {"token": "abc123"}])
+
+    def test_a_refused_code_is_asked_again(self):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        answers = iter(["111", "222"])
+        verifier.email_token_provider = lambda: next(answers)
+
+        def fake_request(method, url, body=None):
+            if body.get("emailToken") == "111":
+                return {"currentStep": "emailLoop", "errorIds": ["invalidStep"]}, 400
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._request = fake_request
+
+        data = verifier._complete_email_loop()
+
+        self.assertEqual(data["currentStep"], "docUpload")
+
+    def test_a_second_bad_code_ends_the_run(self):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        calls = []
+
+        def provider():
+            calls.append(1)
+            return "111"
+
+        verifier.email_token_provider = provider
+        verifier._request = lambda method, url, body=None: (
+            {"currentStep": "emailLoop", "errorIds": ["invalidStep"]},
+            400,
+        )
+
+        with self.assertRaises(SheerIDStepError):
+            verifier._complete_email_loop()
+
+        self.assertEqual(len(calls), 2)
+
     def test_no_code_in_time_is_explained(self):
         verifier = self._verifier()
         verifier.email_token_provider = lambda: None
@@ -148,6 +213,13 @@ class LinkProblemTests(unittest.TestCase):
         text = self._verifier({"currentStep": "emailLoop"})._link_problem_from_state()
 
         self.assertIn("waiting for an email code", text)
+
+    def test_email_loop_link_is_usable_when_the_user_supplies_the_code(self):
+        self.assertIsNone(
+            self._verifier({"currentStep": "emailLoop"})._link_problem_from_state(
+                allow_email_loop=True
+            )
+        )
 
     def test_fresh_link_is_usable(self):
         self.assertIsNone(

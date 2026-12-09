@@ -535,20 +535,7 @@ class BaseSheerIDVerifier:
         finishes.
         """
         if self.email_token_provider is not None:
-            report("Asking the user for the code SheerID sent to their inbox.")
-            token = self.email_token_provider()
-            if not token:
-                raise self._step_error(
-                    "Email loop code",
-                    {"currentStep": "emailLoop"},
-                    None,
-                    reason=(
-                        "the SheerID email code was not received from the user in time; "
-                        "the verification is still open and can be finished with a new code"
-                    ),
-                )
-            report("SheerID email code received from the user; submitting it.")
-            return self._submit_email_token(token)
+            return self._complete_email_loop_with_user_code()
         if self.inbox is not None:
             report("Waiting for the SheerID email in the temporary inbox.")
             token = self.inbox.wait_for_token(
@@ -565,6 +552,42 @@ class BaseSheerIDVerifier:
             )
         return self._skip_email_loop()
 
+    def _complete_email_loop_with_user_code(self) -> Dict:
+        """Submit the code the user sends, and ask once more if it is refused.
+
+        A mistyped or half-copied code leaves the step open, so a second answer
+        saves the whole run. When SheerID closes the verification instead, the
+        error is raised at once.
+        """
+        for attempt in (1, 2):
+            report(
+                "Asking the user for the code SheerID sent to their inbox."
+                if attempt == 1
+                else "SheerID refused that code; asking the user for another one."
+            )
+            token = self.email_token_provider()
+            if not token:
+                raise self._step_error(
+                    "Email loop code",
+                    {"currentStep": "emailLoop"},
+                    None,
+                    reason=(
+                        "the SheerID email code was not received from the user in time; "
+                        "the verification is still open and can be finished with a new code"
+                    ),
+                )
+            try:
+                report("SheerID email code received from the user; submitting it.")
+                return self._submit_email_token(token)
+            except SheerIDStepError as exc:
+                if attempt == 2 or exc.current_step != "emailLoop":
+                    raise
+                logger.warning(
+                    "SheerID refused the user's code and the step is still open; "
+                    "the user is asked again"
+                )
+        raise AssertionError("the loop above always returns or raises")
+
     def _submit_email_token(self, token: str) -> Dict:
         """Send one emailed token to SheerID, like a click on the email link."""
         data, status = self._request(
@@ -580,6 +603,16 @@ class BaseSheerIDVerifier:
             current,
             ", ".join(self._error_ids(data)) or "none",
         )
+        if current == "emailLoop" and status is not None and 400 <= status < 500:
+            # The step is still open, so the token may be expected under the
+            # other field name. A refused post never moves the step forward.
+            data, status = self._request(
+                "POST", self._step_url("emailLoop"), {"token": token}
+            )
+            current = data.get("currentStep") if isinstance(data, dict) else None
+            if self._step_succeeded(data, status) and current != "emailLoop":
+                logger.info("Email loop completed with the second field name")
+                return data
         raise self._step_error(
             "Email loop code",
             data,
@@ -684,20 +717,27 @@ class BaseSheerIDVerifier:
         return None, status
 
     @classmethod
-    def link_problem(cls, verification_id: str) -> Optional[str]:
+    def link_problem(
+        cls, verification_id: str, allow_email_loop: bool = False
+    ) -> Optional[str]:
         """Explain why a link cannot be used, before any credit is taken.
 
         The check is best effort: a network problem returns ``None`` so the
         normal run (which reports its own error) is not blocked.
+
+        ``allow_email_loop`` is for a command that asks its user for the emailed
+        code: a link already at the loop can still be finished there.
         """
         try:
             with cls(verification_id) as verifier:
-                return verifier._link_problem_from_state()
+                return verifier._link_problem_from_state(
+                    allow_email_loop=allow_email_loop
+                )
         except Exception as exc:  # never block a run on the pre-check
             logger.info("Link pre-check skipped (%s)", exc)
             return None
 
-    def _link_problem_from_state(self) -> Optional[str]:
+    def _link_problem_from_state(self, allow_email_loop: bool = False) -> Optional[str]:
         """Return a user message when the link is already done or dead."""
         state, status = self._verification_state()
         if state is None:
@@ -721,7 +761,7 @@ class BaseSheerIDVerifier:
                 "Open the offer page again for a new link.\n"
                 "No credit was taken."
             )
-        if step == "emailLoop":
+        if step == "emailLoop" and not allow_email_loop:
             return (
                 "⚠️ SheerID is already waiting for an email code on this link. "
                 "The bot cannot read that mailbox, so it cannot finish this link.\n"
@@ -811,7 +851,11 @@ class BaseSheerIDVerifier:
         current = state.get("currentStep") if isinstance(state, dict) else None
         if current == "emailLoop":
             # A link that is already at the loop never reaches an upload step on
-            # its own, so the loop is cancelled here as well.
+            # its own. When a code source is set, the loop is finished with the
+            # code; otherwise it is cancelled here as well.
+            if self.email_token_provider is not None:
+                logger.info("SheerID is already at 'emailLoop'; asking for its code")
+                return self._complete_email_loop(), status
             logger.info("SheerID is already at 'emailLoop'; cancelling it")
             return self._skip_email_loop(), status
         if current in ("docUpload", "pending", "success", "sso"):
@@ -884,9 +928,12 @@ class BaseSheerIDVerifier:
                 # Finish the loop through the inbox when this run submitted the
                 # address; a link that arrived already at the loop has no such
                 # inbox, so its cancel is the only option left.
+                finish_with_code = (
+                    self._email_submitted_now or self.email_token_provider is not None
+                )
                 data = (
                     self._complete_email_loop()
-                    if self._email_submitted_now
+                    if finish_with_code
                     else self._skip_email_loop()
                 )
                 current_step = data.get("currentStep") or current_step

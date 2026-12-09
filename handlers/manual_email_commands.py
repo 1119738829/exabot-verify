@@ -75,6 +75,13 @@ ASK_CODE = (
     "The bot waits up to {minutes} minutes."
 )
 
+ASK_CODE_AGAIN = (
+    "⚠️ SheerID did not accept that code. The verification is still open.\n\n"
+    "Open the SheerID email again and copy the code exactly.\n"
+    "Check that no digit is missing.\n\n"
+    "The bot waits {minutes} more minutes."
+)
+
 
 def _local_part(first_name: str, last_name: str) -> str:
     """Build the part before @ from the name: 'alina.trak'."""
@@ -163,6 +170,14 @@ async def verify7_command(
         await update.message.reply_text("Please register first using /start.")
         return
 
+    open_question = _sessions.get(user_id) or {}
+    if open_question.get("awaiting") == "code":
+        await update.message.reply_text(
+            "One of your verifications is waiting for the SheerID code.\n"
+            "Send that code, or send /cancel to stop it before you start another."
+        )
+        return
+
     if not context.args:
         await update.message.reply_text(
             "Usage: /verify7 <SheerID URL>\n\n"
@@ -190,7 +205,9 @@ async def verify7_command(
         await update.message.reply_text("Invalid SheerID URL. Please check and try again.")
         return
 
-    problem = OneVerifier.link_problem(verification_id)
+    # This command supplies the emailed code itself, so a link that is already
+    # at the email step is usable here.
+    problem = OneVerifier.link_problem(verification_id, allow_email_loop=True)
     if problem:
         await update.message.reply_text(problem)
         return
@@ -292,6 +309,8 @@ async def _run(
         "Starting...",
     )
 
+    asked: list = []
+
     def ask_for_code() -> Optional[str]:
         """Send the request, then block this worker until the user answers.
 
@@ -302,13 +321,14 @@ async def _run(
         session["code_queue"] = box
         session["awaiting"] = "code"
         _sessions[user_id] = session
+        asked.append(1)
+        text = (
+            ASK_CODE.format(email=details["email"], minutes=CODE_WAIT_SECONDS // 60)
+            if len(asked) == 1
+            else ASK_CODE_AGAIN.format(minutes=CODE_WAIT_SECONDS // 60)
+        )
         asyncio.run_coroutine_threadsafe(
-            context.bot.send_message(
-                chat_id,
-                ASK_CODE.format(
-                    email=details["email"], minutes=CODE_WAIT_SECONDS // 60
-                ),
-            ),
+            context.bot.send_message(chat_id, text),
             loop,
         )
         try:

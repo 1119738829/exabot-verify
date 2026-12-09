@@ -240,6 +240,16 @@ class Verify7CommandTests(unittest.TestCase):
         self.assertEqual(db.deduct_calls, 0)
         self.assertNotIn(100, manual._sessions)
 
+    def test_a_new_run_waits_while_a_code_is_asked(self):
+        manual._sessions[100] = {"awaiting": "code", "code_queue": queue.Queue(maxsize=1)}
+        update = FakeUpdate()
+        db = FakeDB()
+
+        asyncio.run(manual.verify7_command(update, FakeContext([URL]), db))
+
+        self.assertEqual(db.deduct_calls, 0)
+        self.assertIn("waiting for the SheerID code", update.message.replies[0])
+
     def test_low_balance_is_refused(self):
         db = FakeDB(balance=1)
         asyncio.run(manual.verify7_command(FakeUpdate(), FakeContext([URL]), db))
