@@ -40,6 +40,7 @@ from handlers.admin_commands import (
     programs_command,
     setprogram_command,
     resetprogram_command,
+    cleanhistory_command,
     health_command,
 )
 from handlers.payment_commands import (
@@ -118,6 +119,7 @@ def register_handlers(application: Application, db: Database) -> None:
     application.add_handler(CommandHandler("health", partial(health_command, db=db)))
     application.add_handler(CommandHandler("setprogram", partial(setprogram_command, db=db)))
     application.add_handler(CommandHandler("resetprogram", partial(resetprogram_command, db=db)))
+    application.add_handler(CommandHandler("cleanhistory", partial(cleanhistory_command, db=db)))
 
     # Payment process (buying credits)
     application.add_handler(CommandHandler("confirmorder", partial(confirmorder_command, db=db)))

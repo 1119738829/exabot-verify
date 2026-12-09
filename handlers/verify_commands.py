@@ -16,6 +16,7 @@ from k12.sheerid_verifier import SheerIDVerifier as K12Verifier
 from military.sheerid_verifier import SheerIDVerifier as MilitaryVerifier
 from one.sheerid_verifier import SheerIDVerifier as OneVerifier
 from spotify.sheerid_verifier import SheerIDVerifier as SpotifyVerifier
+from utils import platforms
 from utils.verification_progress import run_with_progress
 from utils.checks import reject_group_command
 from utils.sheerid_base import BaseSheerIDVerifier
@@ -328,6 +329,15 @@ async def verify3_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db
 
 async def verify4_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
     """Handle /verify4 command - Bolt.new Teacher."""
+    platform = platforms.get_platform("bolt")
+    if platform and platform.disabled:
+        await update.message.reply_text(
+            f"⛔ {platform.name} is closed.\n"
+            f"{platform.closed_note or 'The offer is no longer available.'}\n"
+            "No credit was taken."
+        )
+        return
+
     user_id = update.effective_user.id
 
     if db.is_user_blocked(user_id):

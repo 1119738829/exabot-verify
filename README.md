@@ -24,7 +24,7 @@ A Python-based Telegram bot that automates SheerID student/teacher identity veri
 | `/verify` | Gemini One Pro | Teacher Verification | ✅ Complete |
 | `/verify2` | ChatGPT Teacher K12 | Teacher Verification | ✅ Complete |
 | `/verify3` | Spotify Student | Student Verification | ✅ Complete |
-| `/verify4` | Bolt.new Teacher | Teacher Verification | ✅ Complete |
+| `/verify4` | Bolt.new Teacher | Teacher Verification | ⛔ Closed (offer ended) |
 | `/verify5` | YouTube Premium Student | Student Verification | ✅ Complete |
 | `/verify6` | ChatGPT Military | Military Verification | ✅ Complete |
 
@@ -328,6 +328,7 @@ docker run -d --name exabot-verify --env-file .env -v $(pwd)/logs:/app/logs exab
 /health                                      # Database, CAPTCHA and concurrency health
 /setprogram <platform> <program_id>          # Update a platform program ID (no restart)
 /resetprogram <platform>                     # Remove a program ID override
+/cleanhistory [days|all]                     # Delete old verification records (default 30 days)
 /confirmorder <order_id> [reference]         # Confirm a manual payment (adds credits)
 /cancelorder <order_id>                      # Cancel a pending payment order
 /refundorder <order_id> [stars]              # Refund a paid order (claws credits back,

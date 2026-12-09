@@ -21,6 +21,12 @@ def _format_programs_status() -> str:
     """Build the /programs status message."""
     lines = ["🧩 Platform status", ""]
     for info in platforms.describe_platforms():
+        if info.get("disabled"):
+            lines.append(
+                f"⛔ {info['command']} - {info['name']}\n"
+                f"   closed: {info.get('closed_note') or 'offer closed'}"
+            )
+            continue
         marker = "✅" if info["valid_program_id"] else "⚠️"
         lines.append(
             f"{marker} {info['command']} - {info['name']}\n"
@@ -194,6 +200,42 @@ async def resetprogram_command(update: Update, context: ContextTypes.DEFAULT_TYP
         f"✅ Runtime override removed for {platform.name} ({platform.command}).\n"
         f"   Active program ID: {program_id or '(missing)'} [{source}]"
     )
+
+
+async def cleanhistory_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
+    """Handle /cleanhistory - delete old verification records."""
+    if await reject_group_command(update):
+        return
+
+    if update.effective_user.id != ADMIN_USER_ID:
+        await update.message.reply_text("You are not authorized to use this command.")
+        return
+
+    raw = context.args[0].strip().lower() if context.args else "30"
+    if raw in ("all", "0"):
+        days = 0
+    else:
+        try:
+            days = int(raw)
+        except ValueError:
+            days = -1
+        if days < 1 or days > 3650:
+            await update.message.reply_text(
+                "Usage: /cleanhistory [days|all]\n\n"
+                "/cleanhistory 30 - delete records older than 30 days\n"
+                "/cleanhistory all - delete every verification record"
+            )
+            return
+
+    deleted = db.delete_old_verifications(days)
+    if deleted is None:
+        await update.message.reply_text(
+            "❌ Failed to delete the records. Check the server log."
+        )
+        return
+
+    scope = "every verification record" if days == 0 else f"records older than {days} day(s)"
+    await update.message.reply_text(f"🧹 Deleted {deleted} {scope}.")
 
 
 async def addbalance_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):

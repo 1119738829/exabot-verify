@@ -953,6 +953,27 @@ class MySQLDatabase:
             logger.error("Failed to get user verifications: %s", e)
             return []
 
+    def delete_old_verifications(self, days: int) -> Optional[int]:
+        """Delete verification records older than ``days`` days.
+
+        ``days`` of 0 or less deletes every record. Returns the number of
+        deleted rows, or ``None`` when the delete failed.
+        """
+        try:
+            with self._managed_cursor() as cursor:
+                if days <= 0:
+                    cursor.execute("DELETE FROM verifications")
+                else:
+                    cursor.execute(
+                        "DELETE FROM verifications "
+                        "WHERE created_at < DATE_SUB(NOW(), INTERVAL %s DAY)",
+                        (int(days),),
+                    )
+                return cursor.rowcount
+        except Exception as e:
+            logger.error("Failed to delete old verifications: %s", e)
+            return None
+
     def create_card_key(
         self,
         key_code: str,

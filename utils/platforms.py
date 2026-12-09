@@ -84,6 +84,10 @@ class Platform:
     name: str
     module: str
     env_suffix: str
+    # A closed offer cannot be verified any more. The command stays registered
+    # so the user gets a clear answer instead of "unknown command".
+    disabled: bool = False
+    closed_note: str = ""
 
     @property
     def program_id_env(self) -> str:
@@ -112,7 +116,15 @@ PLATFORMS: Dict[str, Platform] = {
         Platform("one", "/verify", "Gemini One Pro", "one", "ONE"),
         Platform("k12", "/verify2", "ChatGPT Teacher K12", "k12", "K12"),
         Platform("spotify", "/verify3", "Spotify Student", "spotify", "SPOTIFY"),
-        Platform("bolt", "/verify4", "Bolt.new Teacher", "Boltnew", "BOLT"),
+        Platform(
+            "bolt",
+            "/verify4",
+            "Bolt.new Teacher",
+            "Boltnew",
+            "BOLT",
+            disabled=True,
+            closed_note="Bolt.new closed this teacher offer, so its program ID no longer works.",
+        ),
         Platform("youtube", "/verify5", "YouTube Student Premium", "youtube", "YOUTUBE"),
         Platform("military", "/verify6", "ChatGPT Military", "military", "MILITARY"),
     )
@@ -430,6 +442,8 @@ def describe_platforms() -> List[Dict]:
                 "key": platform.key,
                 "command": platform.command,
                 "name": platform.name,
+                "disabled": platform.disabled,
+                "closed_note": platform.closed_note,
                 "program_id": program_id,
                 "program_id_source": source,
                 "program_id_env": platform.program_id_env,
