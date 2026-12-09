@@ -139,6 +139,22 @@ def _captcha_failure_message(result: dict) -> str:
     )
 
 
+def _link_problem(verifier_class, verification_id: str) -> Optional[str]:
+    """Ask SheerID about the link before a credit is taken.
+
+    A closed, unknown, or already-finished link costs the user a credit and a
+    solver fee for nothing, so it is refused here with a clear message.
+    """
+    check = getattr(verifier_class, "link_problem", None)
+    if not callable(check):
+        return None
+    try:
+        return check(verification_id)
+    except Exception as exc:  # a pre-check must never block a good link
+        logger.info("Link pre-check failed, continuing: %s", exc)
+        return None
+
+
 def _step_failure_message(result: dict) -> str:
     """Name the SheerID step that failed and the evidence it returned."""
     details = result.get("step_error") or {}
@@ -247,6 +263,11 @@ async def _handle_standard_verification(
     verification_id = parse_func(url)
     if not verification_id:
         await update.message.reply_text("Invalid SheerID URL. Please check and try again.")
+        return
+
+    problem = _link_problem(verifier_class, verification_id)
+    if problem:
+        await update.message.reply_text(problem)
         return
 
     if not db.deduct_balance(user_id, VERIFY_COST):

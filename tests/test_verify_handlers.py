@@ -231,6 +231,59 @@ class Verify6Tests(unittest.TestCase):
         self.assertEqual(MilitaryVerifierFake.closed, 1)
 
 
+class LinkPrecheckTests(unittest.TestCase):
+    def test_closed_link_takes_no_credit(self):
+        class ClosedVerifier(FakeVerifier):
+            @classmethod
+            def link_problem(cls, verification_id):
+                return "❌ This SheerID link is already closed.\nNo credit was taken."
+
+        ClosedVerifier.created = 0
+        update = FakeUpdate()
+        db = FakeDB()
+        asyncio.run(
+            _handle_standard_verification(
+                update,
+                FakeContext([URL]),
+                db,
+                ClosedVerifier,
+                "/verify",
+                "gemini_one_pro",
+                "Gemini One Pro",
+                ClosedVerifier.parse_verification_id,
+            )
+        )
+
+        self.assertEqual(db.deduct_calls, 0)
+        self.assertEqual(ClosedVerifier.created, 0)
+        self.assertTrue(any("already closed" in t for t in update.message.replies))
+
+    def test_link_without_answers_still_runs(self):
+        class SilentVerifier(FakeVerifier):
+            @classmethod
+            def link_problem(cls, verification_id):
+                return None
+
+        SilentVerifier.created = 0
+        update = FakeUpdate()
+        db = FakeDB()
+        asyncio.run(
+            _handle_standard_verification(
+                update,
+                FakeContext([URL]),
+                db,
+                SilentVerifier,
+                "/verify",
+                "gemini_one_pro",
+                "Gemini One Pro",
+                SilentVerifier.parse_verification_id,
+            )
+        )
+
+        self.assertEqual(db.deduct_calls, 1)
+        self.assertEqual(SilentVerifier.created, 1)
+
+
 class StepFailureMessageTests(unittest.TestCase):
     def _result(self, error_ids, step="collectStudentPersonalInfo"):
         return {

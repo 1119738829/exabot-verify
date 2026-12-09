@@ -661,6 +661,58 @@ class BaseSheerIDVerifier:
         )
         return None, status
 
+    @classmethod
+    def link_problem(cls, verification_id: str) -> Optional[str]:
+        """Explain why a link cannot be used, before any credit is taken.
+
+        The check is best effort: a network problem returns ``None`` so the
+        normal run (which reports its own error) is not blocked.
+        """
+        try:
+            with cls(verification_id) as verifier:
+                return verifier._link_problem_from_state()
+        except Exception as exc:  # never block a run on the pre-check
+            logger.info("Link pre-check skipped (%s)", exc)
+            return None
+
+    def _link_problem_from_state(self) -> Optional[str]:
+        """Return a user message when the link is already done or dead."""
+        state, status = self._verification_state()
+        if state is None:
+            if status == 404:
+                return (
+                    "❌ SheerID does not know this link (expired or deleted).\n"
+                    "Open the offer page again for a new link.\n"
+                    "No credit was taken."
+                )
+            return None
+        step = state.get("currentStep")
+        if step == "error":
+            detail = (
+                state.get("systemErrorMessage")
+                or ", ".join(self._error_ids(state))
+                or "no reason given"
+            )
+            return (
+                "❌ This SheerID link is already closed.\n"
+                f"Reason: {detail}\n"
+                "Open the offer page again for a new link.\n"
+                "No credit was taken."
+            )
+        if step == "emailLoop":
+            return (
+                "⚠️ SheerID is already waiting for an email code on this link. "
+                "The bot cannot read that mailbox, so it cannot finish this link.\n"
+                "Open the offer page again for a new link.\n"
+                "No credit was taken."
+            )
+        if step in ("pending", "success"):
+            return (
+                f"ℹ️ This link is already at '{step}'. Nothing is left to submit.\n"
+                "No credit was taken."
+            )
+        return None
+
     def _unusable_session_reason(
         self, state: Optional[Dict], status: Optional[int]
     ) -> Optional[Tuple[str, str]]:

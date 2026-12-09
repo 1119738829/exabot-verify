@@ -94,5 +94,40 @@ class LifecycleTests(unittest.TestCase):
             verifier._check_step_error({"currentStep": "docUpload"}, "Step 2")
 
 
+class LinkProblemTests(unittest.TestCase):
+    def _verifier(self, state, status=200):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        verifier._verification_state = lambda: (state, status)
+        return verifier
+
+    def test_closed_link_is_explained(self):
+        text = self._verifier(
+            {"currentStep": "error", "errorIds": ["fraudRulesReject"]}
+        )._link_problem_from_state()
+
+        self.assertIn("already closed", text)
+        self.assertIn("No credit was taken", text)
+
+    def test_email_loop_link_is_refused(self):
+        text = self._verifier({"currentStep": "emailLoop"})._link_problem_from_state()
+
+        self.assertIn("waiting for an email code", text)
+
+    def test_fresh_link_is_usable(self):
+        self.assertIsNone(
+            self._verifier({"currentStep": "collectStudentPersonalInfo"})
+            ._link_problem_from_state()
+        )
+
+    def test_network_problem_does_not_block(self):
+        self.assertIsNone(self._verifier(None, 500)._link_problem_from_state())
+
+    def test_unknown_link_is_refused(self):
+        text = self._verifier(None, 404)._link_problem_from_state()
+
+        self.assertIn("does not know this link", text)
+
+
 if __name__ == "__main__":
     unittest.main()
