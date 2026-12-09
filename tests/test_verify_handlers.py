@@ -4,6 +4,7 @@ import unittest
 
 from handlers.verify_commands import (
     _handle_standard_verification,
+    _step_failure_message,
     verify6_command,
 )
 
@@ -228,6 +229,35 @@ class Verify6Tests(unittest.TestCase):
         self.assertEqual(db.verification_records[0]["type"], "chatgpt_military")
         self.assertEqual(db.verification_records[0]["verification_id"], "cafe1234")
         self.assertEqual(MilitaryVerifierFake.closed, 1)
+
+
+class StepFailureMessageTests(unittest.TestCase):
+    def _result(self, error_ids, step="collectStudentPersonalInfo"):
+        return {
+            "success": False,
+            "message": "Step failed",
+            "step_error": {
+                "step": step,
+                "http_status": 200,
+                "current_step": "error",
+                "error_ids": error_ids,
+                "system_error_message": "The request is rejected due to fraud prevention rules.",
+            },
+        }
+
+    def test_fraud_reject_does_not_say_the_link_is_closed(self):
+        text = _step_failure_message(self._result(["fraudRulesReject"]))
+
+        self.assertIn("fraud-prevention rules", text)
+        self.assertIn("wait at least 24 hours", text)
+        self.assertNotIn("has closed that verification", text)
+        self.assertIn("No automatic retry", text)
+        self.assertIn("Refunded", text)
+
+    def test_other_error_still_reports_a_closed_link(self):
+        text = _step_failure_message(self._result(["invalidStep"]))
+
+        self.assertIn("has closed that verification", text)
 
 
 if __name__ == "__main__":

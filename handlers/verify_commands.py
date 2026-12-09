@@ -163,7 +163,18 @@ def _step_failure_message(result: dict) -> str:
     ]
     if details.get("system_error_message"):
         lines.append(f"Details: {details['system_error_message']}")
-    if current == "error" or "invalidStep" in (details.get("error_ids") or []):
+    if "fraudRulesReject" in (details.get("error_ids") or []):
+        # SheerID's own risk rules refused the submission. No message about a
+        # closed link helps here: the advice is different (wait, then a new link).
+        lines += [
+            "",
+            "SheerID blocked this attempt with its fraud-prevention rules. "
+            "The link itself can still be valid, but this attempt cannot continue.",
+            "",
+            "What to do: wait at least 24 hours, open a new offer link, and send "
+            "details of one real person. Do not send the same link again.",
+        ]
+    elif current == "error" or "invalidStep" in (details.get("error_ids") or []):
         if str(step).startswith("Email loop"):
             lines += [
                 "",
