@@ -109,8 +109,15 @@ class _ConnectionPool:
 class MySQLDatabase:
     """MySQL database manager with connection pooling."""
 
-    def __init__(self, pool_max_size: int = 10):
+    def __init__(self, pool_max_size: Optional[int] = None):
         """Initialize database connection settings and schema."""
+        if pool_max_size is None:
+            # A busy server needs more than ten connections at the same time.
+            try:
+                pool_max_size = int(os.getenv("MYSQL_POOL_SIZE") or 20)
+            except ValueError:
+                pool_max_size = 20
+            pool_max_size = max(2, pool_max_size)
         self.config = {
             "host": os.getenv("MYSQL_HOST", "localhost"),
             "port": int(os.getenv("MYSQL_PORT", 3306)),

@@ -101,6 +101,7 @@ class FakeVerifier:
         type(self).created += 1
         self.verification_id = verification_id
         self.email_token_provider = None
+        self.inbox = None
 
     @staticmethod
     def parse_verification_id(url):
@@ -176,6 +177,13 @@ class DetailsTests(unittest.TestCase):
         self.assertIsNone(manual.parse_details("Alina Trak"))
 
 
+class AutoRequestTests(unittest.TestCase):
+    def test_the_auto_word_is_recognised(self):
+        self.assertTrue(manual.is_auto_request("auto"))
+        self.assertTrue(manual.is_auto_request("تلقائي"))
+        self.assertFalse(manual.is_auto_request("a.b@soma.edu.pl"))
+
+
 class CodeTests(unittest.TestCase):
     def test_plain_code_is_read(self):
         self.assertEqual(manual._code_from_text("123456"), "123456")
@@ -212,6 +220,9 @@ class Verify7CommandTests(unittest.TestCase):
         patcher = mock.patch.object(manual.OneVerifier, "link_problem", return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+    def _session(self):
+        return {"url": URL, "verification_id": "cafe1234", "chat_id": 555, "awaiting": None}
 
     def test_the_link_is_accepted_and_the_details_are_asked(self):
         update = FakeUpdate()
@@ -251,6 +262,71 @@ class Verify7CommandTests(unittest.TestCase):
 
         self.assertEqual(db.deduct_calls, 0)
         self.assertIn("waiting for the SheerID code", update.message.replies[0])
+
+    def test_auto_uses_the_bot_mailbox_and_asks_no_code(self):
+        class Inbox:
+            address = "bot.mailbox@sharklasers.com"
+
+        class AutoVerifier(FakeVerifier):
+            ask_code = True
+
+        context = FakeContext()
+        with mock.patch.object(manual, "OneVerifier", AutoVerifier):
+            with mock.patch.object(
+                manual.temp_email, "create_inbox", return_value=Inbox()
+            ):
+                asyncio.run(
+                    manual._run(
+                        FakeUpdate(),
+                        context,
+                        FakeDB(),
+                        self._session(),
+                        {
+                            "first_name": "Alina",
+                            "last_name": "Trak",
+                            "email": "",
+                            "auto": True,
+                        },
+                    )
+                )
+
+        self.assertEqual(AutoVerifier.seen["email"], "bot.mailbox@sharklasers.com")
+        self.assertNotIn("code", AutoVerifier.seen)
+        self.assertIn("temporary inbox", context.bot.sent[0])
+
+    def test_a_missing_bot_mailbox_refunds(self):
+        db = FakeDB()
+        with mock.patch.object(manual, "OneVerifier", FakeVerifier):
+            with mock.patch.object(manual.temp_email, "create_inbox", return_value=None):
+                asyncio.run(
+                    manual._run(
+                        FakeUpdate(),
+                        FakeContext(),
+                        db,
+                        self._session(),
+                        {
+                            "first_name": "A",
+                            "last_name": "T",
+                            "email": "",
+                            "auto": True,
+                        },
+                    )
+                )
+
+        self.assertEqual(db.balance, 10)
+        self.assertEqual(db.refund_calls, 1)
+
+    def test_the_limit_of_open_code_questions_is_respected(self):
+        other = 200
+        manual._sessions[other] = {"awaiting": "code", "code_queue": None}
+        update = FakeUpdate()
+        db = FakeDB()
+
+        with mock.patch.object(manual, "MAX_WAITING", 1):
+            asyncio.run(manual.verify7_command(update, FakeContext([URL]), db))
+
+        self.assertEqual(db.deduct_calls, 0)
+        self.assertIn("limit", update.message.replies[0])
 
     def test_low_balance_is_refused(self):
         db = FakeDB(balance=1)
@@ -353,6 +429,7 @@ class RunTests(unittest.TestCase):
 
         self.assertEqual(CodeVerifier.seen["code"], "123456")
         self.assertEqual(db.balance, 8)
+        self.assertIn("a@b.edu.pl", context.bot.sent[0])
         self.assertIn("a@b.edu.pl", context.bot.sent[1])
         self.assertIn("SheerID sent a code", context.bot.sent[1])
 
@@ -432,45 +509,9 @@ class RunTests(unittest.TestCase):
         self.assertEqual(db.balance, 8)
 
 
-class MailServerTests(unittest.TestCase):
-    """A made-up school domain gets no code, so it is stopped before the wait."""
-
-    def setUp(self):
-        manual._domain_cache.clear()
-
-    def test_a_domain_with_a_mail_server_passes(self):
-        with mock.patch.object(manual, "_has_record", return_value=True):
-            self.assertTrue(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
-
-    def test_a_domain_without_records_is_refused(self):
-        with mock.patch.object(manual, "_has_record", return_value=False):
-            self.assertFalse(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
-
-    def test_the_answer_is_kept_per_domain(self):
-        calls = []
-
-        def fake(client, domain, record_type):
-            calls.append(record_type)
-            return True
-
-        with mock.patch.object(manual, "_has_record", fake):
-            manual.domain_can_receive_mail("a@soma.edu.pl")
-            manual.domain_can_receive_mail("b@soma.edu.pl")
-
-        self.assertEqual(calls, ["MX"])
-
-    def test_a_dns_problem_does_not_block(self):
-        with mock.patch.object(manual, "_has_record", side_effect=OSError("no dns")):
-            self.assertIsNone(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
-
-
 class DetailsReplyTests(unittest.TestCase):
     def setUp(self):
         manual._sessions.clear()
-        # No network: the address check asks a public DNS resolver.
-        patcher = mock.patch.object(manual, "domain_can_receive_mail", return_value=None)
-        patcher.start()
-        self.addCleanup(patcher.stop)
 
     def test_details_start_the_run_without_a_second_charge(self):
         started = {}
@@ -542,7 +583,7 @@ class DetailsReplyTests(unittest.TestCase):
         self.assertEqual(started["first_name"], "Omar")
         self.assertEqual(started["last_name"], "Said")
 
-    def test_an_address_without_a_mail_server_is_refused_before_the_charge(self):
+    def test_any_address_is_accepted(self):
         started = {}
 
         async def fake_run(update, context, db, session, details):
@@ -550,22 +591,16 @@ class DetailsReplyTests(unittest.TestCase):
 
         manual._sessions[100] = self._session()
         update = FakeUpdate(text="garori.marworth@soma.edu.pl")
-        db = FakeDB()
 
         async def scenario():
-            with mock.patch.object(manual, "domain_can_receive_mail", return_value=False):
-                with mock.patch.object(manual, "_run", fake_run):
-                    await manual.manual_email_reply(update, FakeContext(), db)
-                    await asyncio.sleep(0)
+            with mock.patch.object(manual, "_run", fake_run):
+                await manual.manual_email_reply(update, FakeContext(), FakeDB())
+                await asyncio.sleep(0)
 
         asyncio.run(scenario())
 
-        self.assertEqual(started, {})
-        self.assertEqual(db.deduct_calls, 0)
-        self.assertIn("No mail server", update.message.replies[0])
-        self.assertIn("soma.edu.pl", update.message.replies[0])
-        # The question stays open, so the user can send another address.
-        self.assertIn(100, manual._sessions)
+        self.assertEqual(started["email"], "garori.marworth@soma.edu.pl")
+        self.assertNotIn(100, manual._sessions)
 
     def test_a_message_without_a_session_is_ignored(self):
         update = FakeUpdate(text="hello")

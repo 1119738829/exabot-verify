@@ -1,7 +1,9 @@
 """Telegram Bot Entry Point"""
 import asyncio
 import logging
+import os
 import signal
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Optional
 
@@ -72,8 +74,25 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+def _env_int(name: str, default: int) -> int:
+    """Read a positive integer from the environment, with a fallback."""
+    try:
+        value = int(os.getenv(name) or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 async def post_init(application: Application) -> None:
     """Initialize background tasks after application startup."""
+    # Each verification waits in a worker thread. The default pool holds a
+    # small number of threads, so many runs at once would wait in a queue and
+    # look stuck. The size can be raised on a bigger server.
+    workers = _env_int("VERIFY_THREAD_WORKERS", 128)
+    asyncio.get_running_loop().set_default_executor(
+        ThreadPoolExecutor(max_workers=workers, thread_name_prefix="verify")
+    )
+    logger.info("Verification thread workers: %s", workers)
     await start_load_monitoring()
 
 

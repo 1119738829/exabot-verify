@@ -6,11 +6,10 @@ the address first and for the code later, then finishes the step with it.
 """
 import asyncio
 import logging
+import os
 import queue
 import re
 from typing import Dict, Optional
-
-import httpx
 
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -32,10 +31,23 @@ from utils.verification_progress import run_with_progress
 
 logger = logging.getLogger(__name__)
 
+
+
+def _env_int(name: str, default: int) -> int:
+    """Read a positive integer from the environment, with a fallback."""
+    try:
+        value = int(os.getenv(name) or default)
+    except (TypeError, ValueError):
+        return default
+    return value if value > 0 else default
+
+
 # This command costs more than a normal run because a person answers two
 # questions during it, and the bot waits for that person.
 COST = 2
-CODE_WAIT_SECONDS = 900
+# The wait and the number of open questions can be tuned for a busy server.
+CODE_WAIT_SECONDS = min(max(_env_int("VERIFY7_CODE_WAIT", 900), 60), 3600)
+MAX_WAITING = _env_int("VERIFY7_MAX_WAITING", 300)
 SERVICE_NAME = "Gemini One Pro (your own email)"
 VERIFICATION_TYPE = "gemini_one_pro"
 
@@ -57,20 +69,13 @@ ASK_DETAILS = (
     "@soma.edu.pl  →  {local}@soma.edu.pl\n\n"
     "If you want a different name, send your own name first:\n"
     "Your Name | your.address@school.edu.pl\n\n"
+    "If you have no inbox to open, send the word auto: the bot makes its own "
+    "temporary inbox and reads SheerID's code itself.\n\n"
 "⚠️ The address must be an inbox YOU can open right now.\n"
     "SheerID sends its code there. If the address is a name you invented on a "
     "school domain, the code goes to a stranger and you never see it.\n"
     "Do not send an address that belongs to someone else.\n\n"
     f"Cost: {COST} credit(s), taken when you send the address."
-)
-
-# A made-up school address looks valid, but no message can reach it. The run
-# then waits 15 minutes for a code that SheerID cannot deliver.
-ADDRESS_CANNOT_RECEIVE = (
-    "❌ No mail server answers for {domain}\n\n"
-    "SheerID sends its code to {email}, so a made-up address never receives it.\n"
-    "Send an address you can open now (a real school inbox you own).\n\n"
-    "No credit was taken."
 )
 
 ASK_DETAILS_AGAIN = (
@@ -109,52 +114,6 @@ ASK_CODE_OLD_LINK = (
     "If you cannot: open the offer page again for a new link.\n\n"
     "The bot waits up to {minutes} minutes."
 )
-
-
-# The answer per domain is kept, because the user can send an address again.
-_domain_cache: Dict[str, bool] = {}
-
-
-def _has_record(client: httpx.Client, domain: str, record_type: str) -> Optional[bool]:
-    """Ask a public DNS resolver whether a record type exists (no key needed)."""
-    response = client.get(
-        "https://cloudflare-dns.com/dns-query",
-        params={"name": domain, "type": record_type},
-        headers={"Accept": "application/dns-json"},
-    )
-    if response.status_code != 200:
-        return None
-    data = response.json()
-    if data.get("Status") not in (0, 3):
-        return None
-    return bool(data.get("Answer"))
-
-
-def domain_can_receive_mail(address: str, timeout: float = 5.0) -> Optional[bool]:
-    """Return True when the address's domain has a mail server.
-
-    False means no message can reach the address, so the code would never
-    arrive. None means the check failed; the run is then allowed, because a
-    network problem must not block a real inbox.
-    """
-    domain = (address or "").rpartition("@")[2].strip().lower()
-    if not domain:
-        return None
-    if domain in _domain_cache:
-        return _domain_cache[domain]
-    result: Optional[bool] = None
-    try:
-        with httpx.Client(timeout=timeout) as client:
-            result = _has_record(client, domain, "MX")
-            if result is False:
-                # A domain can still take mail through its A record.
-                result = _has_record(client, domain, "A")
-    except Exception as exc:  # a DNS problem must not block the run
-        logger.info("Mail server check for %s skipped (%s)", domain, exc)
-        result = None
-    if result is not None:
-        _domain_cache[domain] = result
-    return result
 
 
 def _local_part(first_name: str, last_name: str) -> str:
@@ -218,6 +177,14 @@ def parse_details(
     return {"first_name": first_name, "last_name": last_name, "email": address}
 
 
+AUTO_WORDS = {"auto", "تلقائي", "temp", "بريد مؤقت"}
+
+
+def is_auto_request(text: str) -> bool:
+    """Return True when the user wants the bot's own temporary inbox."""
+    return (text or "").strip().lower() in AUTO_WORDS
+
+
 def _code_from_text(text: str) -> Optional[str]:
     """Return the email token, the link's token, or a plain code."""
     token = temp_email.extract_email_token(text)
@@ -257,7 +224,9 @@ async def verify7_command(
             "Usage: /verify7 <SheerID URL>\n\n"
             "Gemini One Pro only. This command writes a name the bot picks and "
             "your own email address on the student card.\n"
-            "When SheerID sends a code to that inbox, the bot asks you for it.\n\n"
+            "When SheerID sends a code to that inbox, the bot asks you for it.\n"
+            "Send the word auto to let the bot use its own temporary inbox and "
+            "read the code itself.\n\n"
             f"Cost: {COST} credit(s)."
         )
         return
@@ -267,6 +236,16 @@ async def verify7_command(
     if not user:
         await update.message.reply_text("Please register first using /start.")
         return
+    waiting = sum(
+        1 for item in _sessions.values() if item.get("awaiting") == "code"
+    )
+    if waiting >= MAX_WAITING:
+        await update.message.reply_text(
+            "The bot is at its limit for verifications that wait for an email code.\n"
+            "Try again in a few minutes.\nNo credit was taken."
+        )
+        return
+
     if user["balance"] < COST:
         await update.message.reply_text(
             f"This command costs {COST} credit(s). Your balance is "
@@ -344,19 +323,36 @@ async def manual_email_reply(
         return
 
     name = session.get("name") or {}
+    if is_auto_request(text):
+        # No inbox to open: the bot reads SheerID's message from its own
+        # temporary mailbox, so the user answers nothing more.
+        first_name = name.get("first_name", "")
+        last_name = name.get("last_name", "")
+        if not first_name:
+            picked = NameGenerator.generate()
+            first_name, last_name = picked["first_name"], picked["last_name"]
+        _sessions.pop(user_id, None)
+        asyncio.create_task(
+            _run(
+                update,
+                context,
+                db,
+                session,
+                {
+                    "first_name": first_name,
+                    "last_name": last_name,
+                    "email": "",
+                    "auto": True,
+                },
+            )
+        )
+        return
+
     details = parse_details(
         text, name.get("first_name", ""), name.get("last_name", "")
     )
     if not details:
         await update.message.reply_text(ASK_DETAILS_AGAIN)
-        return
-
-    reachable = await asyncio.to_thread(domain_can_receive_mail, details["email"])
-    if reachable is False:
-        domain = details["email"].rpartition("@")[2]
-        await update.message.reply_text(
-            ADDRESS_CANNOT_RECEIVE.format(email=details["email"], domain=domain)
-        )
         return
 
     _sessions.pop(user_id, None)
@@ -382,11 +378,16 @@ async def _run(
         )
         return
 
+    # The address is part of the title, so a status screen always shows which
+    # inbox this run uses.
+    auto = bool(details.get("auto"))
+    shown_email = "the bot's temporary inbox" if auto else details["email"]
+    service_name = f"{SERVICE_NAME} — {shown_email}"
     status = await context.bot.send_message(
         chat_id,
-        f"🔄 {SERVICE_NAME}\n"
+        f"🔄 {service_name}\n"
         f"Verification ID: {verification_id}\n"
-        f"Email: {details['email']}\n"
+        f"Email: {shown_email}\n"
         f"Deducted {COST} credit(s)\n\n"
         "Starting...",
     )
@@ -421,10 +422,18 @@ async def _run(
                 if len(asked) == 1
                 else ASK_CODE_AGAIN.format(minutes=CODE_WAIT_SECONDS // 60)
             )
-        asyncio.run_coroutine_threadsafe(
+        pending = asyncio.run_coroutine_threadsafe(
             context.bot.send_message(chat_id, text),
             loop,
         )
+        try:
+            pending.result(timeout=30)
+        except Exception as exc:
+            # The user never saw the question, so waiting for the code would
+            # only delay the refund.
+            logger.error("Could not ask for the SheerID code: %s", exc)
+            _sessions.pop(user_id, None)
+            return None
         try:
             return box.get(timeout=CODE_WAIT_SECONDS) or None
         except queue.Empty:
@@ -438,16 +447,31 @@ async def _run(
     def work() -> dict:
         with OneVerifier(verification_id) as verifier:
             running["verifier"] = verifier
-            verifier.email_token_provider = ask_for_code
+            email = details["email"]
+            if auto:
+                # The bot's own mailbox: the code is read here, so the user
+                # answers nothing more.
+                inbox = temp_email.create_inbox(
+                    details["first_name"], details["last_name"]
+                )
+                if inbox is None:
+                    raise RuntimeError(
+                        "the bot's temporary inbox could not be opened; "
+                        "send an address you can open instead"
+                    )
+                verifier.inbox = inbox
+                email = inbox.address
+            else:
+                verifier.email_token_provider = ask_for_code
             return verifier.verify(
                 first_name=details["first_name"] or None,
                 last_name=details["last_name"] or None,
-                email=details["email"],
+                email=email,
             )
 
     try:
         result = await run_with_progress(
-            work, _status_editor(status, SERVICE_NAME, verification_id)
+            work, _status_editor(status, service_name, verification_id)
         )
 
         db.add_verification(
