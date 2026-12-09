@@ -109,6 +109,12 @@ class BaseSheerIDVerifier:
         # for the code instead of reading a disposable inbox, so a real school
         # mailbox the user owns can finish the step.
         self.email_token_provider: Optional[Callable[[], Optional[str]]] = None
+        # True when the link was already at the email step before this run
+        # submitted anything. SheerID then does not mail the new address: the
+        # code went to the earlier address, so a new one must be asked for.
+        self.email_loop_preexisting = False
+        # The address the loop's code was sent to, when SheerID reports it.
+        self.email_loop_address = ""
 
     @property
     def http_client(self) -> httpx.Client:
@@ -511,6 +517,29 @@ class BaseSheerIDVerifier:
             and data.get("currentStep") != "error"
         )
 
+    @staticmethod
+    def address_in_state(state: object) -> str:
+        """Return the first email address inside a verification state, or ''.
+
+        The state is not documented, so every value is searched for a key that
+        names an address. The address tells the user where SheerID sent the
+        code of a link that was already waiting at the email step.
+        """
+        stack = [state]
+        while stack:
+            item = stack.pop()
+            if isinstance(item, dict):
+                for key, value in item.items():
+                    if isinstance(value, str):
+                        name = str(key).lower()
+                        if "email" in name and "@" in value:
+                            return value
+                    else:
+                        stack.append(value)
+            elif isinstance(item, list):
+                stack.extend(item)
+        return ""
+
     def prepare_email_inbox(
         self, first_name: str = "", last_name: str = ""
     ) -> Optional[str]:
@@ -855,6 +884,13 @@ class BaseSheerIDVerifier:
             # code; otherwise it is cancelled here as well.
             if self.email_token_provider is not None:
                 logger.info("SheerID is already at 'emailLoop'; asking for its code")
+                self.email_loop_preexisting = True
+                self.email_loop_address = self.address_in_state(state)
+                logger.info(
+                    "The link waited at the email step before this run; its code "
+                    "went to %s",
+                    self.email_loop_address or "an earlier address",
+                )
                 return self._complete_email_loop(), status
             logger.info("SheerID is already at 'emailLoop'; cancelling it")
             return self._skip_email_loop(), status

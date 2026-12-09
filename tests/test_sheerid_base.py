@@ -128,6 +128,41 @@ class EmailTokenProviderTests(unittest.TestCase):
         self.assertEqual(data["currentStep"], "docUpload")
         self.assertEqual(self.calls[0][2], {"emailToken": "abc123"})
 
+    def test_a_link_already_at_the_loop_is_marked_old(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+        verifier._verification_state = lambda: (
+            {
+                "currentStep": "emailLoop",
+                "collectStepData": {"email": "old.student@soma.edu.pl"},
+            },
+            200,
+        )
+
+        verifier.submit_collect_step("collectStudentPersonalInfo", {})
+
+        self.assertTrue(verifier.email_loop_preexisting)
+        self.assertEqual(verifier.email_loop_address, "old.student@soma.edu.pl")
+
+    def test_a_new_run_is_not_marked_old(self):
+        verifier = self._verifier()
+        verifier.email_token_provider = lambda: "abc123"
+
+        verifier._complete_email_loop()
+
+        self.assertFalse(verifier.email_loop_preexisting)
+
+    def test_the_address_is_found_anywhere_in_the_state(self):
+        state = {
+            "currentStep": "emailLoop",
+            "steps": [{"name": "collect", "emailAddress": "a.b@school.edu.pl"}],
+        }
+
+        self.assertEqual(
+            BaseSheerIDVerifier.address_in_state(state), "a.b@school.edu.pl"
+        )
+        self.assertEqual(BaseSheerIDVerifier.address_in_state({}), "")
+
     def test_the_second_field_name_is_tried(self):
         verifier = BaseSheerIDVerifier(verification_id="abc")
         self.addCleanup(verifier.close)

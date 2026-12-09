@@ -94,6 +94,8 @@ class FakeVerifier:
     seen = None
     created = 0
     ask_code = False
+    email_loop_preexisting = False
+    email_loop_address = ""
 
     def __init__(self, verification_id):
         type(self).created += 1
@@ -263,6 +265,8 @@ class RunTests(unittest.TestCase):
         FakeVerifier.created = 0
         FakeVerifier.seen = None
         FakeVerifier.ask_code = False
+        FakeVerifier.email_loop_preexisting = False
+        FakeVerifier.email_loop_address = ""
         self.addCleanup(setattr, FakeVerifier, "ask_code", False)
 
     def _session(self):
@@ -350,6 +354,41 @@ class RunTests(unittest.TestCase):
         self.assertEqual(CodeVerifier.seen["code"], "123456")
         self.assertEqual(db.balance, 8)
         self.assertIn("a@b.edu.pl", context.bot.sent[1])
+        self.assertIn("SheerID sent a code", context.bot.sent[1])
+
+    def test_an_old_link_says_where_its_code_went(self):
+        """A link already at the email step keeps its earlier address."""
+
+        class OldLoopVerifier(FakeVerifier):
+            ask_code = True
+            email_loop_preexisting = True
+            email_loop_address = "old.student@soma.edu.pl"
+
+        context = FakeContext()
+        session = self._session()
+
+        async def scenario():
+            task = asyncio.create_task(
+                manual._run(
+                    FakeUpdate(),
+                    context,
+                    FakeDB(),
+                    session,
+                    {"first_name": "Alina", "last_name": "Trak", "email": "a@b.edu.pl"},
+                )
+            )
+            for _ in range(500):
+                await asyncio.sleep(0.01)
+                if session.get("code_queue") is not None:
+                    break
+            session["code_queue"].put("123456")
+            await task
+
+        with mock.patch.object(manual, "OneVerifier", OldLoopVerifier):
+            asyncio.run(scenario())
+
+        self.assertIn("old.student@soma.edu.pl", context.bot.sent[1])
+        self.assertIn("Resend email", context.bot.sent[1])
 
     def test_the_open_question_is_back_when_the_code_is_asked(self):
         """The details reply removes the session; the code reply still needs it."""

@@ -82,6 +82,19 @@ ASK_CODE_AGAIN = (
     "The bot waits {minutes} more minutes."
 )
 
+# A link that was already waiting at the email step keeps the address from its
+# earlier try. SheerID sent that code there and does not mail the new address,
+# so the user must ask for a new code from the link page itself.
+ASK_CODE_OLD_LINK = (
+    "⚠️ This link was already waiting for an email code before this run.\n"
+    "SheerID sent that code to: {address}\n"
+    "It will not send a new one to {email} by itself.\n\n"
+    "If you can open that inbox: open the SheerID link in a browser, "
+    "press 'Resend email', then send me the new code.\n"
+    "If you cannot: open the offer page again for a new link.\n\n"
+    "The bot waits up to {minutes} minutes."
+)
+
 
 def _local_part(first_name: str, last_name: str) -> str:
     """Build the part before @ from the name: 'alina.trak'."""
@@ -310,6 +323,9 @@ async def _run(
     )
 
     asked: list = []
+    # The verifier is built inside the worker thread, so its state is read
+    # through this holder when the code question is written.
+    running: Dict[str, object] = {}
 
     def ask_for_code() -> Optional[str]:
         """Send the request, then block this worker until the user answers.
@@ -322,11 +338,20 @@ async def _run(
         session["awaiting"] = "code"
         _sessions[user_id] = session
         asked.append(1)
-        text = (
-            ASK_CODE.format(email=details["email"], minutes=CODE_WAIT_SECONDS // 60)
-            if len(asked) == 1
-            else ASK_CODE_AGAIN.format(minutes=CODE_WAIT_SECONDS // 60)
-        )
+        verifier = running.get("verifier")
+        if getattr(verifier, "email_loop_preexisting", False):
+            text = ASK_CODE_OLD_LINK.format(
+                address=getattr(verifier, "email_loop_address", "")
+                or "the address used in the earlier try",
+                email=details["email"],
+                minutes=CODE_WAIT_SECONDS // 60,
+            )
+        else:
+            text = (
+                ASK_CODE.format(email=details["email"], minutes=CODE_WAIT_SECONDS // 60)
+                if len(asked) == 1
+                else ASK_CODE_AGAIN.format(minutes=CODE_WAIT_SECONDS // 60)
+            )
         asyncio.run_coroutine_threadsafe(
             context.bot.send_message(chat_id, text),
             loop,
@@ -343,6 +368,7 @@ async def _run(
 
     def work() -> dict:
         with OneVerifier(verification_id) as verifier:
+            running["verifier"] = verifier
             verifier.email_token_provider = ask_for_code
             return verifier.verify(
                 first_name=details["first_name"] or None,
