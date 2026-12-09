@@ -33,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 GUERRILLA_API = "https://api.guerrillamail.com/ajax.php"
 MAILTM_API = "https://api.mail.tm"
+MAILGW_API = "https://api.mail.gw"
 BROWSER_UA = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
@@ -56,9 +57,9 @@ def is_enabled() -> bool:
 
 
 def provider_name() -> str:
-    """Return the configured provider (``guerrilla`` or ``mailtm``)."""
+    """Return the configured provider (``guerrilla``, ``mailtm`` or ``mailgw``)."""
     value = (os.getenv("TEMP_EMAIL_PROVIDER") or "guerrilla").strip().lower()
-    return value if value in ("guerrilla", "mailtm") else "guerrilla"
+    return value if value in ("guerrilla", "mailtm", "mailgw") else "guerrilla"
 
 
 def _timeout() -> float:
@@ -280,51 +281,53 @@ class MailTmInbox(TempInbox):
 
     provider = "mailtm"
 
-    def __init__(self, address: str, password: str, token: str, client: httpx.Client):
+    def __init__(self, address: str, password: str, token: str, client: httpx.Client, api_base: str = MAILTM_API):
         super().__init__(address)
         self._password = password
         self._token = token
         self._client = client
+        self._api_base = api_base.rstrip("/")
         self._seen: set = set()
 
     @classmethod
-    def create(cls, first_name: str = "", last_name: str = "") -> "MailTmInbox":
+    def create(cls, first_name: str = "", last_name: str = "", api_base: str = MAILTM_API) -> "MailTmInbox":
+        api_base = api_base.rstrip("/")
         client = httpx.Client(
             timeout=30.0, headers={"User-Agent": BROWSER_UA}, **_proxy_kwargs()
         )
-        domains = client.get(f"{MAILTM_API}/domains").json()
+        domains = client.get(f"{api_base}/domains").json()
         domain = ""
         if isinstance(domains, list) and domains:
             domain = str(domains[0].get("domain") or "")
         if not domain:
             client.close()
-            raise RuntimeError("mail.tm returned no domain")
+            raise RuntimeError(f"{api_base} returned no domain")
         local_part = GuerrillaMailInbox._local_part(first_name, last_name)
         address = f"{local_part}@{domain}"
         password = "".join(
             random.choice(string.ascii_letters + string.digits) for _ in range(16)
         )
         created = client.post(
-            f"{MAILTM_API}/accounts", json={"address": address, "password": password}
+            f"{api_base}/accounts", json={"address": address, "password": password}
         )
         if created.status_code not in (200, 201):
             client.close()
             raise RuntimeError(
-                f"mail.tm refused the account (HTTP {created.status_code})"
+                f"{api_base} refused the account (HTTP {created.status_code})"
             )
         token_response = client.post(
-            f"{MAILTM_API}/token", json={"address": address, "password": password}
+            f"{api_base}/token", json={"address": address, "password": password}
         )
         token = (token_response.json() or {}).get("token") if token_response.status_code == 200 else ""
         if not token:
             client.close()
             raise RuntimeError("mail.tm did not return a token")
         logger.info("Temporary inbox ready: %s", address)
-        return cls(address, password, token, client)
+        return cls(address, password, token, client, api_base=api_base)
 
     def _messages(self) -> List[Dict]:
         headers = {"Authorization": f"Bearer {self._token}"}
-        listing = self._client.get(f"{MAILTM_API}/messages", headers=headers)
+        listing = self._client.get(f"{self._api_base}/messages", headers=headers)
         listing.raise_for_status()
         payload = listing.json()
         items = payload.get("hydra:member") if isinstance(payload, dict) else payload
@@ -334,7 +337,7 @@ class MailTmInbox(TempInbox):
             if not message_id or message_id in self._seen:
                 continue
             detail = self._client.get(
-                f"{MAILTM_API}/messages/{message_id}", headers=headers
+                f"{self._api_base}/messages/{message_id}", headers=headers
             )
             detail.raise_for_status()
             data = detail.json() or {}
@@ -356,11 +359,13 @@ def create_inbox(
     if not is_enabled():
         return None
     name = (provider or provider_name()).strip().lower()
-    order = [name] + [candidate for candidate in ("guerrilla", "mailtm") if candidate != name]
+    order = [name] + [candidate for candidate in ("guerrilla", "mailtm", "mailgw") if candidate != name]
     for candidate in order:
         try:
             if candidate == "mailtm":
-                return MailTmInbox.create(first_name, last_name)
+                return MailTmInbox.create(first_name, last_name, api_base=MAILTM_API)
+            if candidate == "mailgw":
+                return MailTmInbox.create(first_name, last_name, api_base=MAILGW_API)
             return GuerrillaMailInbox.create(first_name, last_name)
         except Exception as exc:
             logger.warning("Temporary inbox (%s) failed: %s", candidate, exc)
