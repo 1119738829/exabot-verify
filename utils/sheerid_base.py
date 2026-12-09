@@ -1,6 +1,7 @@
 """Base SheerID Verifier - Shared logic for all verification modules."""
 import json
 import logging
+import os
 import random
 import time
 from typing import Callable, Dict, List, Optional, Sequence, Tuple
@@ -71,6 +72,7 @@ class BaseSheerIDVerifier:
         my_sheerid_url: str = "https://my.sheerid.com",
         timeout: float = 30.0,
         captcha_solver: Optional[CaptchaSolver] = None,
+        proxy: Optional[str] = None,
     ):
         self.verification_id = verification_id
         # Set when a dead/expired verification is replaced by a fresh one, so
@@ -81,7 +83,23 @@ class BaseSheerIDVerifier:
         self.base_url = base_url
         self.my_sheerid_url = my_sheerid_url
         self.device_fingerprint = self._generate_device_fingerprint()
-        self._http_client = httpx.Client(timeout=timeout)
+        if proxy is None:
+            proxy = os.getenv("SHEERID_PROXY", "")
+            if not proxy:
+                try:
+                    import config as _config
+
+                    proxy = getattr(_config, "SHEERID_PROXY", "") or ""
+                except Exception:
+                    proxy = ""
+        self.proxy = (proxy or "").strip()
+        client_kwargs = {"timeout": timeout}
+        if self.proxy:
+            client_kwargs["proxy"] = self.proxy
+            logger.info(
+                "SheerID HTTP proxy enabled (%s)", self._mask_proxy(self.proxy)
+            )
+        self._http_client = httpx.Client(**client_kwargs)
         self.captcha_token: Optional[str] = None
         self.captcha_solver = captcha_solver
         self._closed = False
@@ -1115,6 +1133,16 @@ class BaseSheerIDVerifier:
             self.close()
         except Exception:
             pass
+
+    @staticmethod
+    def _mask_proxy(proxy: str) -> str:
+        """Hide credentials in a proxy URL before it is logged."""
+        if not proxy:
+            return ""
+        if "@" in proxy:
+            prefix, _, host = proxy.rpartition("@")
+            return "***@" + host
+        return proxy
 
     @staticmethod
     def _generate_device_fingerprint() -> str:

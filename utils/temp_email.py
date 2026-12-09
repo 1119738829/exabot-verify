@@ -75,6 +75,25 @@ def _poll_interval() -> float:
         return DEFAULT_POLL
 
 
+def _sheerid_proxy() -> str:
+    """Return the configured SheerID proxy (shared by the mailboxes)."""
+    value = (os.getenv("SHEERID_PROXY") or "").strip()
+    if not value:
+        try:
+            import config as _config
+
+            value = (getattr(_config, "SHEERID_PROXY", "") or "").strip()
+        except Exception:
+            value = ""
+    return value
+
+
+def _proxy_kwargs() -> Dict:
+    """Keyword arguments that apply the configured proxy to an httpx client."""
+    proxy = _sheerid_proxy()
+    return {"proxy": proxy} if proxy else {}
+
+
 def extract_email_token(text: str) -> Optional[str]:
     """Return the SheerID email token inside ``text``, or None.
 
@@ -180,7 +199,11 @@ class GuerrillaMailInbox(TempInbox):
 
     @classmethod
     def create(cls, first_name: str = "", last_name: str = "") -> "GuerrillaMailInbox":
-        client = httpx.Client(timeout=30.0, headers={"User-Agent": BROWSER_UA})
+        client = httpx.Client(
+            timeout=30.0,
+            headers={"User-Agent": BROWSER_UA},
+            **_proxy_kwargs(),
+        )
         data = cls._call(client, f="get_email_address", site="sharklasers.com")
         sid = data.get("sid_token")
         address = data.get("email_addr")
@@ -266,7 +289,9 @@ class MailTmInbox(TempInbox):
 
     @classmethod
     def create(cls, first_name: str = "", last_name: str = "") -> "MailTmInbox":
-        client = httpx.Client(timeout=30.0, headers={"User-Agent": BROWSER_UA})
+        client = httpx.Client(
+            timeout=30.0, headers={"User-Agent": BROWSER_UA}, **_proxy_kwargs()
+        )
         domains = client.get(f"{MAILTM_API}/domains").json()
         domain = ""
         if isinstance(domains, list) and domains:

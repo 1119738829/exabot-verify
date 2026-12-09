@@ -77,6 +77,12 @@ SHEERID_CAPTCHA_PAGE_URL = _get_env_str(
     "SHEERID_CAPTCHA_PAGE_URL", "https://services.sheerid.com/verify/"
 )
 
+# Optional HTTP proxy for every SheerID request (and the temporary mailboxes).
+# A residential (non-datacenter) proxy reduces SheerID's fraudRulesReject rate,
+# because datacenter IPs are distrusted. Format: http://user:pass@host:port or
+# socks5://host:port. Leave empty to connect directly.
+SHEERID_PROXY = _get_env_str("SHEERID_PROXY", "")
+
 # Per-platform program IDs (override the defaults shipped in <platform>/config.py).
 # Every platform can be rotated independently, e.g.:
 #   SHEERID_PROGRAM_ID_ONE=67c8c14f5f17a83b745e3f82

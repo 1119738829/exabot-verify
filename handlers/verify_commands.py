@@ -1,6 +1,7 @@
 """Verification Command Handlers"""
 import asyncio
 import logging
+import os
 import time
 from typing import Callable, Optional
 
@@ -538,7 +539,14 @@ async def _auto_get_reward_code(
     """Poll SheerID verification status briefly for a reward code."""
     start_time = time.time()
 
-    async with httpx.AsyncClient(timeout=30.0) as client:
+    _proxy = None
+    try:
+        import config as _cfg
+
+        _proxy = getattr(_cfg, "SHEERID_PROXY", "") or os.getenv("SHEERID_PROXY", "")
+    except Exception:
+        _proxy = os.getenv("SHEERID_PROXY", "")
+    async with httpx.AsyncClient(timeout=30.0, proxy=_proxy or None) as client:
         while True:
             elapsed = int(time.time() - start_time)
 
@@ -715,7 +723,14 @@ async def _handle_status_query(
     )
 
     try:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        _proxy = None
+        try:
+            import config as _cfg
+
+            _proxy = getattr(_cfg, "SHEERID_PROXY", "") or os.getenv("SHEERID_PROXY", "")
+        except Exception:
+            _proxy = os.getenv("SHEERID_PROXY", "")
+        async with httpx.AsyncClient(timeout=30.0, proxy=_proxy or None) as client:
             response = await client.get(
                 f"https://my.sheerid.com/rest/v2/verification/{verification_id}"
             )
