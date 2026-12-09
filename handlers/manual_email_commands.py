@@ -293,9 +293,15 @@ async def _run(
     )
 
     def ask_for_code() -> Optional[str]:
-        """Send the request, then block this worker until the user answers."""
+        """Send the request, then block this worker until the user answers.
+
+        The session leaves the table when the details arrive, so it is put back
+        here. Without it the code reply finds no open question and is dropped.
+        """
         box: "queue.Queue[str]" = queue.Queue(maxsize=1)
         session["code_queue"] = box
+        session["awaiting"] = "code"
+        _sessions[user_id] = session
         asyncio.run_coroutine_threadsafe(
             context.bot.send_message(
                 chat_id,
@@ -310,6 +316,10 @@ async def _run(
         except queue.Empty:
             logger.warning("No SheerID email code from the user in time")
             return None
+        finally:
+            session["code_queue"] = None
+            if _sessions.get(user_id) is session:
+                _sessions.pop(user_id, None)
 
     def work() -> dict:
         with OneVerifier(verification_id) as verifier:

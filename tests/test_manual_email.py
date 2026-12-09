@@ -341,6 +341,47 @@ class RunTests(unittest.TestCase):
         self.assertEqual(db.balance, 8)
         self.assertIn("a@b.edu.pl", context.bot.sent[1])
 
+    def test_the_open_question_is_back_when_the_code_is_asked(self):
+        """The details reply removes the session; the code reply still needs it."""
+
+        class CodeVerifier(FakeVerifier):
+            ask_code = True
+
+        db = FakeDB()
+        context = FakeContext()
+        session = self._session()
+        update = FakeUpdate()
+        registered = []
+
+        async def scenario():
+            task = asyncio.create_task(
+                manual._run(
+                    update,
+                    context,
+                    db,
+                    session,
+                    {"first_name": "Alina", "last_name": "Trak", "email": "a@b.edu.pl"},
+                )
+            )
+            for _ in range(500):
+                await asyncio.sleep(0.01)
+                if 100 in manual._sessions:
+                    break
+            registered.append(manual._sessions.get(100, {}).get("awaiting"))
+            # The user answers through Telegram, not through the queue.
+            await manual.manual_email_reply(
+                FakeUpdate(text="185382"), context, db
+            )
+            await task
+
+        with mock.patch.object(manual, "OneVerifier", CodeVerifier):
+            asyncio.run(scenario())
+
+        self.assertEqual(registered, ["code"])
+        self.assertEqual(CodeVerifier.seen["code"], "185382")
+        self.assertNotIn(100, manual._sessions)
+        self.assertEqual(db.balance, 8)
+
 
 class DetailsReplyTests(unittest.TestCase):
     def setUp(self):
