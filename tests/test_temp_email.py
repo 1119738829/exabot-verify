@@ -77,6 +77,35 @@ class GuerrillaInboxTests(unittest.TestCase):
         self.assertEqual(token, "abc123def456")
         self.assertEqual(client.requests[0]["f"], "check_email")
 
+    def test_short_excerpt_is_completed_from_the_full_message(self):
+        client = FakeClient(
+            [
+                {
+                    "count": "1",
+                    "list": [
+                        {
+                            "mail_id": 7,
+                            "mail_from": "verify@sheerid.com",
+                            "mail_subject": "Complete your SheerID verification",
+                            "mail_excerpt": "Open the link in this message...",
+                        }
+                    ],
+                },
+                {
+                    "mail_id": 7,
+                    "mail_body": (
+                        "Open https://services.sheerid.com/verify/%s/"
+                        "?emailToken=fedcba987 to finish" % PROGRAM_ID
+                    ),
+                },
+            ]
+        )
+        inbox = temp_email.GuerrillaMailInbox("a@sharklasers.com", "sid", client)
+
+        self.assertEqual(inbox.wait_for_token(timeout=1, interval=0), "fedcba987")
+        self.assertEqual(client.requests[1]["f"], "fetch_email")
+        self.assertEqual(client.requests[1]["email_id"], "7")
+
     def test_unrelated_mail_is_ignored(self):
         client = FakeClient(
             [

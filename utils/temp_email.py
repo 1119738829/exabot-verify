@@ -226,14 +226,30 @@ class GuerrillaMailInbox(TempInbox):
             if mail_id in self._seen:
                 continue
             self._seen.add(mail_id)
-            messages.append(
-                {
-                    "sender": item.get("mail_from") or "",
-                    "subject": item.get("mail_subject") or "",
-                    "body": item.get("mail_body") or item.get("mail_excerpt") or "",
-                }
-            )
+            sender = item.get("mail_from") or ""
+            subject = item.get("mail_subject") or ""
+            body = item.get("mail_body") or item.get("mail_excerpt") or ""
+            if not extract_email_token(body):
+                # The listing carries only a short excerpt; the SheerID link is
+                # in the full body, so it is fetched before the mail is dropped.
+                body = self._fetch_body(mail_id) or body
+            logger.info("Temporary inbox message from %s: %s", sender, subject)
+            messages.append({"sender": sender, "subject": subject, "body": body})
         return messages
+
+    def _fetch_body(self, mail_id) -> str:
+        """Return the full body of one message, or an empty string."""
+        try:
+            data = self._call(
+                self._client,
+                f="fetch_email",
+                email_id=str(mail_id),
+                sid_token=self._sid,
+            )
+        except Exception as exc:  # the excerpt is still usable
+            logger.warning("Temporary inbox could not fetch message %s: %s", mail_id, exc)
+            return ""
+        return str(data.get("mail_body") or data.get("mail_excerpt") or "")
 
 
 class MailTmInbox(TempInbox):
