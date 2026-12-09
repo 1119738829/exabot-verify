@@ -10,6 +10,8 @@ import queue
 import re
 from typing import Dict, Optional
 
+import httpx
+
 from telegram import Update
 from telegram.ext import ContextTypes
 
@@ -55,9 +57,20 @@ ASK_DETAILS = (
     "@soma.edu.pl  →  {local}@soma.edu.pl\n\n"
     "If you want a different name, send your own name first:\n"
     "Your Name | your.address@school.edu.pl\n\n"
-    "The address must be an inbox you can open. SheerID sends a code to it, "
-    "and the bot asks you for that code.\n\n"
+"⚠️ The address must be an inbox YOU can open right now.\n"
+    "SheerID sends its code there. If the address is a name you invented on a "
+    "school domain, the code goes to a stranger and you never see it.\n"
+    "Do not send an address that belongs to someone else.\n\n"
     f"Cost: {COST} credit(s), taken when you send the address."
+)
+
+# A made-up school address looks valid, but no message can reach it. The run
+# then waits 15 minutes for a code that SheerID cannot deliver.
+ADDRESS_CANNOT_RECEIVE = (
+    "❌ No mail server answers for {domain}\n\n"
+    "SheerID sends its code to {email}, so a made-up address never receives it.\n"
+    "Send an address you can open now (a real school inbox you own).\n\n"
+    "No credit was taken."
 )
 
 ASK_DETAILS_AGAIN = (
@@ -72,6 +85,8 @@ ASK_CODE = (
     "Open that inbox and send the bot the link from the SheerID email.\n"
     "You can also send the code alone.\n"
     "Paste the whole email text if the link is broken.\n\n"
+    "If the mail is not there: open the SheerID link in a browser and press "
+    "'Resend email'. Also check the Spam folder.\n\n"
     "The bot waits up to {minutes} minutes."
 )
 
@@ -94,6 +109,52 @@ ASK_CODE_OLD_LINK = (
     "If you cannot: open the offer page again for a new link.\n\n"
     "The bot waits up to {minutes} minutes."
 )
+
+
+# The answer per domain is kept, because the user can send an address again.
+_domain_cache: Dict[str, bool] = {}
+
+
+def _has_record(client: httpx.Client, domain: str, record_type: str) -> Optional[bool]:
+    """Ask a public DNS resolver whether a record type exists (no key needed)."""
+    response = client.get(
+        "https://cloudflare-dns.com/dns-query",
+        params={"name": domain, "type": record_type},
+        headers={"Accept": "application/dns-json"},
+    )
+    if response.status_code != 200:
+        return None
+    data = response.json()
+    if data.get("Status") not in (0, 3):
+        return None
+    return bool(data.get("Answer"))
+
+
+def domain_can_receive_mail(address: str, timeout: float = 5.0) -> Optional[bool]:
+    """Return True when the address's domain has a mail server.
+
+    False means no message can reach the address, so the code would never
+    arrive. None means the check failed; the run is then allowed, because a
+    network problem must not block a real inbox.
+    """
+    domain = (address or "").rpartition("@")[2].strip().lower()
+    if not domain:
+        return None
+    if domain in _domain_cache:
+        return _domain_cache[domain]
+    result: Optional[bool] = None
+    try:
+        with httpx.Client(timeout=timeout) as client:
+            result = _has_record(client, domain, "MX")
+            if result is False:
+                # A domain can still take mail through its A record.
+                result = _has_record(client, domain, "A")
+    except Exception as exc:  # a DNS problem must not block the run
+        logger.info("Mail server check for %s skipped (%s)", domain, exc)
+        result = None
+    if result is not None:
+        _domain_cache[domain] = result
+    return result
 
 
 def _local_part(first_name: str, last_name: str) -> str:
@@ -288,6 +349,14 @@ async def manual_email_reply(
     )
     if not details:
         await update.message.reply_text(ASK_DETAILS_AGAIN)
+        return
+
+    reachable = await asyncio.to_thread(domain_can_receive_mail, details["email"])
+    if reachable is False:
+        domain = details["email"].rpartition("@")[2]
+        await update.message.reply_text(
+            ADDRESS_CANNOT_RECEIVE.format(email=details["email"], domain=domain)
+        )
         return
 
     _sessions.pop(user_id, None)

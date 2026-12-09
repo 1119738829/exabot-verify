@@ -432,9 +432,45 @@ class RunTests(unittest.TestCase):
         self.assertEqual(db.balance, 8)
 
 
+class MailServerTests(unittest.TestCase):
+    """A made-up school domain gets no code, so it is stopped before the wait."""
+
+    def setUp(self):
+        manual._domain_cache.clear()
+
+    def test_a_domain_with_a_mail_server_passes(self):
+        with mock.patch.object(manual, "_has_record", return_value=True):
+            self.assertTrue(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
+
+    def test_a_domain_without_records_is_refused(self):
+        with mock.patch.object(manual, "_has_record", return_value=False):
+            self.assertFalse(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
+
+    def test_the_answer_is_kept_per_domain(self):
+        calls = []
+
+        def fake(client, domain, record_type):
+            calls.append(record_type)
+            return True
+
+        with mock.patch.object(manual, "_has_record", fake):
+            manual.domain_can_receive_mail("a@soma.edu.pl")
+            manual.domain_can_receive_mail("b@soma.edu.pl")
+
+        self.assertEqual(calls, ["MX"])
+
+    def test_a_dns_problem_does_not_block(self):
+        with mock.patch.object(manual, "_has_record", side_effect=OSError("no dns")):
+            self.assertIsNone(manual.domain_can_receive_mail("a.b@soma.edu.pl"))
+
+
 class DetailsReplyTests(unittest.TestCase):
     def setUp(self):
         manual._sessions.clear()
+        # No network: the address check asks a public DNS resolver.
+        patcher = mock.patch.object(manual, "domain_can_receive_mail", return_value=None)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_details_start_the_run_without_a_second_charge(self):
         started = {}
@@ -505,6 +541,31 @@ class DetailsReplyTests(unittest.TestCase):
 
         self.assertEqual(started["first_name"], "Omar")
         self.assertEqual(started["last_name"], "Said")
+
+    def test_an_address_without_a_mail_server_is_refused_before_the_charge(self):
+        started = {}
+
+        async def fake_run(update, context, db, session, details):
+            started.update(details)
+
+        manual._sessions[100] = self._session()
+        update = FakeUpdate(text="garori.marworth@soma.edu.pl")
+        db = FakeDB()
+
+        async def scenario():
+            with mock.patch.object(manual, "domain_can_receive_mail", return_value=False):
+                with mock.patch.object(manual, "_run", fake_run):
+                    await manual.manual_email_reply(update, FakeContext(), db)
+                    await asyncio.sleep(0)
+
+        asyncio.run(scenario())
+
+        self.assertEqual(started, {})
+        self.assertEqual(db.deduct_calls, 0)
+        self.assertIn("No mail server", update.message.replies[0])
+        self.assertIn("soma.edu.pl", update.message.replies[0])
+        # The question stays open, so the user can send another address.
+        self.assertIn(100, manual._sessions)
 
     def test_a_message_without_a_session_is_ignored(self):
         update = FakeUpdate(text="hello")
