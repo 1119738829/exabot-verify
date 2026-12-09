@@ -1,6 +1,7 @@
 """Tests for SheerID's docUpload step: request shape, response handling, errors."""
 import time
 import unittest
+from unittest import mock
 
 from utils.sheerid_base import BaseSheerIDVerifier, SheerIDStepError
 
@@ -398,7 +399,11 @@ class SpotifyDocumentFlowTests(unittest.TestCase):
             verifier._manual_captcha_token = True
             verifier._request = fake_request
             verifier._upload_to_s3 = fake_upload
-            result = verifier.verify()
+            # No real temporary mailbox: the test must not wait for an email.
+            with mock.patch(
+                "utils.sheerid_base.temp_email.create_inbox", return_value=None
+            ):
+                result = verifier.verify()
         finally:
             verifier.close()
             spotify_module.generate_image = original

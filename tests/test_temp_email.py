@@ -96,6 +96,19 @@ class GuerrillaInboxTests(unittest.TestCase):
         inbox = temp_email.GuerrillaMailInbox("a@sharklasers.com", "sid", client)
         self.assertIsNone(inbox.wait_for_token(timeout=0, interval=0))
 
+    def test_wait_reports_progress_to_the_caller(self):
+        client = FakeClient([{"count": "0", "list": []}, {"count": "0", "list": []}])
+        inbox = temp_email.GuerrillaMailInbox("a@sharklasers.com", "sid", client)
+        seen = []
+
+        with mock.patch.object(temp_email, "WAIT_REPORT_SECONDS", 0):
+            inbox.wait_for_token(
+                timeout=0.05, interval=0.01, on_wait=lambda e, t: seen.append((e, t))
+            )
+
+        self.assertTrue(seen)
+        self.assertEqual(seen[0][1], 0)
+
     def test_create_inbox_returns_none_when_disabled(self):
         with mock.patch.dict("os.environ", {"TEMP_EMAIL_ENABLED": "0"}):
             self.assertIsNone(temp_email.create_inbox("A", "B"))
@@ -133,6 +146,32 @@ class EmailLoopCompletionTests(unittest.TestCase):
                 {"emailToken": "987654"},
             )
         ])
+
+    def test_closed_verification_stops_the_cancel_at_once(self):
+        verifier = self._verifier()
+        verifier.inbox = mock.Mock()
+        verifier.inbox.wait_for_token.return_value = None
+        verifier._verification_state = mock.Mock(
+            return_value=(
+                {
+                    "verificationId": VERIFICATION_ID,
+                    "currentStep": "error",
+                    "errorIds": ["invalidStep"],
+                },
+                200,
+            )
+        )
+        calls = []
+        verifier._request = lambda *args, **kwargs: calls.append(args) or (
+            {"currentStep": "error", "errorIds": ["invalidStep"]},
+            400,
+        )
+
+        with self.assertRaises(SheerIDStepError):
+            verifier._complete_email_loop()
+
+        # One cancel, then the state read says error: no further attempts.
+        self.assertEqual(len(calls), 1)
 
     def test_no_message_falls_back_to_the_cancel(self):
         verifier = self._verifier()

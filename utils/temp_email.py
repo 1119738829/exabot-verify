@@ -16,7 +16,7 @@ Environment:
 * ``TEMP_EMAIL_ENABLED`` - ``0`` disables the inbox and keeps the old school
   address behaviour (default ``1``).
 * ``TEMP_EMAIL_PROVIDER`` - ``guerrilla`` or ``mailtm``.
-* ``TEMP_EMAIL_TIMEOUT`` - seconds to wait for the SheerID message (default 180).
+* ``TEMP_EMAIL_TIMEOUT`` - seconds to wait for the SheerID message (default 420).
 * ``TEMP_EMAIL_POLL`` - seconds between inbox checks (default 5).
 """
 import logging
@@ -25,7 +25,7 @@ import random
 import re
 import string
 import time
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 import httpx
 
@@ -43,8 +43,10 @@ TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")
 # Some messages show the six digit code only.
 CODE_ONLY = re.compile(r"\b(\d{6})\b")
 
-DEFAULT_TIMEOUT = 180.0
+DEFAULT_TIMEOUT = 420.0
 DEFAULT_POLL = 5.0
+# How often a waiting inbox reports its elapsed time to the caller.
+WAIT_REPORT_SECONDS = 30.0
 
 
 def is_enabled() -> bool:
@@ -123,11 +125,18 @@ class TempInbox:
         self,
         timeout: Optional[float] = None,
         interval: Optional[float] = None,
+        on_wait: Optional[Callable[[int, int], None]] = None,
     ) -> Optional[str]:
-        """Wait for the SheerID mail and return its token, or None on timeout."""
+        """Wait for the SheerID mail and return its token, or None on timeout.
+
+        ``on_wait`` is called about every 30 seconds with the elapsed and total
+        seconds, so the Telegram status can say that the bot is still waiting
+        for the email instead of only counting time.
+        """
         timeout = _timeout() if timeout is None else timeout
         interval = _poll_interval() if interval is None else interval
         deadline = time.monotonic() + timeout
+        next_report = WAIT_REPORT_SECONDS
         while True:
             try:
                 for text in self._sheerid_texts():
@@ -141,6 +150,13 @@ class TempInbox:
             except Exception as exc:  # network hiccup: keep waiting
                 self.last_error = f"{type(exc).__name__}: {exc}"
                 logger.warning("Temporary inbox check failed: %s", self.last_error)
+            elapsed = timeout - max(0.0, deadline - time.monotonic())
+            if on_wait is not None and elapsed >= next_report and elapsed < timeout:
+                next_report += WAIT_REPORT_SECONDS
+                try:
+                    on_wait(int(elapsed), int(timeout))
+                except Exception:  # a status edit must never stop the wait
+                    pass
             if time.monotonic() >= deadline:
                 logger.warning(
                     "No SheerID email arrived in %s seconds (%s)",

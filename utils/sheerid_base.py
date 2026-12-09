@@ -532,7 +532,12 @@ class BaseSheerIDVerifier:
         """
         if self.inbox is not None:
             report("Waiting for the SheerID email in the temporary inbox.")
-            token = self.inbox.wait_for_token()
+            token = self.inbox.wait_for_token(
+                on_wait=lambda elapsed, total: report(
+                    f"Still waiting for the SheerID email code — {elapsed}s of {total}s. "
+                    "The message can take a few minutes."
+                )
+            )
             if token:
                 report("SheerID email received; submitting its code.")
                 data, status = self._request(
@@ -593,6 +598,18 @@ class BaseSheerIDVerifier:
             )
             latest, latest_status = self._verification_state()
             latest_step = latest.get("currentStep") if isinstance(latest, dict) else None
+            if latest_step == "error":
+                # SheerID has closed the verification: more cancel attempts only
+                # add minutes to the wait and can never succeed.
+                raise self._step_error(
+                    "Email loop skip",
+                    latest,
+                    latest_status,
+                    reason=(
+                        "SheerID closed the verification while it waited for the "
+                        "email code"
+                    ),
+                )
             if self._step_succeeded(latest, latest_status) and latest_step not in (
                 None,
                 "emailLoop",
