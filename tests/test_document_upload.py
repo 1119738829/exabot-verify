@@ -422,7 +422,7 @@ class SpotifyDocumentFlowTests(unittest.TestCase):
 
 
 class VerificationSessionTests(unittest.TestCase):
-    """A link whose verification already errored or expired must not be reused."""
+    """A link SheerID closed must stop with a clear reason, not a 401."""
 
     PROGRAM_ID = "6801234567890abcdef1234"
 
@@ -433,7 +433,7 @@ class VerificationSessionTests(unittest.TestCase):
         verifier._request = scripted
         return verifier
 
-    def test_errored_verification_is_replaced_with_a_fresh_one(self):
+    def test_errored_verification_stops_with_a_clear_reason(self):
         calls = []
 
         def scripted(method, url, body=None, timeout=None):
@@ -448,25 +448,20 @@ class VerificationSessionTests(unittest.TestCase):
                     },
                     200,
                 )
-            if "/verification/program/" in url:
-                return {"verificationId": "new-verification-id", "currentStep": "docUpload"}, 200
-            raise AssertionError(f"unexpected request: {method} {url}")
+            raise AssertionError(f"no step should be posted: {method} {url}")
 
         verifier = self._verifier(scripted)
-        payload, _ = verifier.submit_collect_step(
-            "collectStudentPersonalInfo", {"firstName": "A", "lastName": "B"}
-        )
 
-        self.assertEqual(payload["verificationId"], "new-verification-id")
-        self.assertEqual(verifier.verification_id, "new-verification-id")
-        self.assertEqual(verifier.previous_verification_id, VERIFICATION_ID)
-        self.assertIn(
-            f"/rest/v2/verification/program/{self.PROGRAM_ID}"
-            "/step/collectStudentPersonalInfo",
-            calls[-1][1],
-        )
+        with self.assertRaises(SheerIDStepError) as caught:
+            verifier.submit_collect_step(
+                "collectStudentPersonalInfo", {"firstName": "A", "lastName": "B"}
+            )
 
-    def test_stale_verification_is_replaced_using_its_created_time(self):
+        self.assertIn("Open the offer page again", str(caught.exception))
+        self.assertEqual(caught.exception.error_ids, ["invalidStep"])
+        self.assertEqual([method for method, _, _ in calls], ["GET"])
+
+    def test_old_verification_on_the_same_step_is_still_submitted(self):
         created_ms = int((time.time() - 3 * 3600) * 1000)
         urls = []
 
@@ -474,14 +469,13 @@ class VerificationSessionTests(unittest.TestCase):
             urls.append(url)
             if method == "GET":
                 return {"currentStep": "collectStudentPersonalInfo", "created": created_ms}, 200
-            return {"verificationId": "fresh-id", "currentStep": "docUpload"}, 200
+            return {"currentStep": "docUpload"}, 200
 
         verifier = self._verifier(scripted)
         verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
 
-        self.assertEqual(verifier.verification_id, "fresh-id")
-        self.assertIn("/verification/program/", urls[-1])
-        self.assertNotIn(VERIFICATION_ID, urls[-1])
+        self.assertEqual(verifier.verification_id, VERIFICATION_ID)
+        self.assertIn(f"/{VERIFICATION_ID}/step/collectStudentPersonalInfo", urls[-1])
 
     def test_recent_verification_on_the_same_step_is_submitted_directly(self):
         urls = []
@@ -502,16 +496,19 @@ class VerificationSessionTests(unittest.TestCase):
         self.assertIsNone(verifier.previous_verification_id)
         self.assertIn(f"/{VERIFICATION_ID}/step/collectStudentPersonalInfo", urls[-1])
 
-    def test_unknown_verification_starts_a_fresh_one(self):
+    def test_unknown_verification_stops_with_a_clear_reason(self):
         def scripted(method, url, body=None, timeout=None):
             if method == "GET":
                 return {"currentStep": "error", "errorIds": ["verificationNotFound"]}, 404
-            return {"verificationId": "from-404", "currentStep": "docUpload"}, 200
+            raise AssertionError(f"no step should be posted: {method} {url}")
 
         verifier = self._verifier(scripted)
-        verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
 
-        self.assertEqual(verifier.verification_id, "from-404")
+        with self.assertRaises(SheerIDStepError) as caught:
+            verifier.submit_collect_step("collectStudentPersonalInfo", {"firstName": "A"})
+
+        self.assertIn("Open the offer page again", str(caught.exception))
+        self.assertEqual(caught.exception.http_status, 404)
 
     def test_unexpected_step_is_refused_instead_of_posted(self):
         def scripted(method, url, body=None, timeout=None):

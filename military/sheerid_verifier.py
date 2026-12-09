@@ -190,6 +190,8 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     "collectInactiveMilitaryPersonalInfo",
                     step2_body,
                     session_problem[1],
+                    http_status=state_status,
+                    error_ids=self._error_ids(state) if isinstance(state, dict) else None,
                 )
             elif known_step in ("docUpload", "pending", "success"):
                 step2_data, step2_status = state, state_status
