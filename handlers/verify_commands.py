@@ -185,10 +185,14 @@ def _step_failure_message(result: dict) -> str:
         lines += [
             "",
             "SheerID blocked this attempt with its fraud-prevention rules. "
-            "The link itself can still be valid, but this attempt cannot continue.",
+            "This attempt cannot continue, even though the link may still be open.",
             "",
-            "What to do: wait at least 24 hours, open a new offer link, and send "
-            "details of one real person. Do not send the same link again.",
+            "What to do:",
+            "  • Do not click the link from the SheerID email; copy and paste it.",
+            "  • If you already clicked it, press 'Resend email' and use the new one.",
+            "  • Use an inbox you can open (not a disposable/temporary one).",
+            "  • wait at least 24 hours, then open a brand-new offer link.",
+            "  • Do not send the same link again.",
         ]
     elif current == "error" or "invalidStep" in (details.get("error_ids") or []):
         if str(step).startswith("Email loop"):

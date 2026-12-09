@@ -88,6 +88,9 @@ ASK_DETAILS_AGAIN = (
 ASK_CODE = (
     "📧 SheerID sent its email to {email}\n\n"
     "Open that inbox and send the bot the link from the SheerID email.\n"
+    "Do not click or open that link yourself: copy it and paste it here.\n"
+    "If you already clicked it, press 'Resend email' on the SheerID page and "
+    "send the new link.\n"
     "If the mail shows a code instead, send the code alone.\n"
     "Paste the whole email text if the link is broken.\n\n"
     "If the mail is not there: open the SheerID link in a browser and press "
@@ -98,6 +101,8 @@ ASK_CODE = (
 ASK_CODE_AGAIN = (
     "⚠️ SheerID did not accept that code. The verification is still open.\n\n"
     "Open the SheerID email again and copy the code exactly.\n"
+    "Do not click the link: copy it and paste it here.\n"
+    "If you already clicked it, press 'Resend email' and send the new code.\n"
     "Check that no digit is missing.\n\n"
     "The bot waits {minutes} more minutes."
 )
