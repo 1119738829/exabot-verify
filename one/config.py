@@ -136,6 +136,35 @@ SCHOOLS = {
 # Default school
 DEFAULT_SCHOOL_ID = '2565'
 
+
+def pick_school_id() -> str:
+    """Return the school to submit.
+
+    ``SHEERID_SCHOOL_ID`` wins when set. Otherwise the main campus is most
+    likely, and the other Penn State campuses share the rest of the weight, so
+    many runs do not send the same organization to SheerID.
+    """
+    import os
+    import random
+
+    forced = (os.getenv("SHEERID_SCHOOL_ID") or "").strip()
+    if forced in SCHOOLS:
+        return forced
+    weights = [100 if school_id == DEFAULT_SCHOOL_ID else 20 for school_id in SCHOOLS]
+    return random.choices(list(SCHOOLS), weights=weights, k=1)[0]
+
+
+def referer_url(program_id: str, verification_id: str) -> str:
+    """Return the offer URL SheerID reports as the page that sent the form.
+
+    The UTM parameters in ``DEFAULT_UTM_PARAMS`` are part of the real offer
+    page URL, so they are kept in the referer.
+    """
+    from urllib.parse import urlencode
+
+    query = {"verificationId": verification_id, **DEFAULT_UTM_PARAMS}
+    return f"{SHEERID_BASE_URL}/verify/{program_id}/?{urlencode(query)}"
+
 # Default UTM tracking parameters
 # Automatically appended when missing from the URL
 DEFAULT_UTM_PARAMS = {

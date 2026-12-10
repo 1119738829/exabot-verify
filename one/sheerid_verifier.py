@@ -69,7 +69,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 first_name = name["first_name"]
                 last_name = name["last_name"]
 
-            school_id = school_id or config.DEFAULT_SCHOOL_ID
+            school_id = school_id or config.pick_school_id()
             school = config.SCHOOLS[school_id]
 
             if not email:
@@ -120,9 +120,8 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 "metadata": self._prepare_captcha(
                     {
                         "marketConsentValue": False,
-                        "refererUrl": (
-                            f"{config.SHEERID_BASE_URL}/verify/{self.program_id}/"
-                            f"?verificationId={self.verification_id}"
+                        "refererUrl": config.referer_url(
+                            self.program_id, self.verification_id
                         ),
                         "verificationId": self.verification_id,
                         "flags": (
