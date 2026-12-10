@@ -153,6 +153,7 @@ class EmailLoopCompletionTests(unittest.TestCase):
         verifier = BaseSheerIDVerifier(
             verification_id=VERIFICATION_ID, program_id=PROGRAM_ID
         )
+        verifier._new_attempt()
         verifier._http_client.close = lambda: None
         return verifier
 

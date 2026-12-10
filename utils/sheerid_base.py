@@ -9,6 +9,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 import httpx
 
 from utils import proxy_pool, sheerid_headers, temp_email
+from utils.sheerid_headers import BrowserProfile
 from utils.captcha_solver import CaptchaSolver
 from utils.verification_progress import report
 
@@ -82,7 +83,7 @@ class BaseSheerIDVerifier:
         self.program_id = program_id
         self.base_url = base_url
         self.my_sheerid_url = my_sheerid_url
-        self.device_fingerprint = self._generate_device_fingerprint()
+        self._client_timeout = timeout
         if proxy is None:
             proxy = os.getenv("SHEERID_PROXY", "")
             if not proxy:
@@ -93,24 +94,19 @@ class BaseSheerIDVerifier:
                 except Exception:
                     proxy = ""
         self.proxy = (proxy or "").strip()
+        self._fixed_proxy = bool(self.proxy)
         # Free, open-source proxy pool: used only when no fixed proxy is set.
-        self._proxy_pool_enabled = False
-        if not self.proxy and proxy_pool.is_enabled():
-            self._proxy_pool_enabled = True
-            self.proxy = proxy_pool.next_proxy() or ""
-            if self.proxy:
-                logger.info(
-                    "SheerID free proxy pool picked a proxy (%s)",
-                    self._mask_proxy(self.proxy),
-                )
-        self._client_timeout = timeout
-        client_kwargs = {"timeout": timeout}
-        if self.proxy:
-            client_kwargs["proxy"] = self.proxy
-            logger.info(
-                "SheerID HTTP proxy enabled (%s)", self._mask_proxy(self.proxy)
+        # Rotation happens between attempts, inside _new_attempt.
+        self._proxy_pool_enabled = (not self._fixed_proxy) and proxy_pool.is_enabled()
+        self._http_client = None
+        self.profile = None
+        self.attempt_no = 0
+        self._display_url = None
+        if program_id and verification_id:
+            self._display_url = (
+                f"{base_url}/verify/{program_id}/?verificationId={verification_id}"
             )
-        self._http_client = httpx.Client(**client_kwargs)
+        self.device_fingerprint = ""
         self.captcha_token: Optional[str] = None
         self.captcha_solver = captcha_solver
         self._closed = False
@@ -144,12 +140,122 @@ class BaseSheerIDVerifier:
         self.email_loop_preexisting = False
         # The address the loop's code was sent to, when SheerID reports it.
         self.email_loop_address = ""
+        # Start the first attempt automatically so _send_request never raises
+        # "No open attempt" when a caller forgets to call _new_attempt.
+        self._new_attempt()
+
+    def _new_attempt(self, caller: Optional[str] = None) -> None:
+        """Create one fresh attempt: profile, proxy, http client, attempt number.
+
+        This is the only place a BrowserProfile and an httpx client are built.
+        """
+        import hashlib
+        import inspect
+
+        if caller is None:
+            try:
+                caller = inspect.stack()[1].function
+            except Exception:
+                caller = "?"
+
+        # Rotate the free proxy between attempts only.
+        if self._proxy_pool_enabled and not self._fixed_proxy:
+            new_proxy = proxy_pool.next_proxy()
+            if new_proxy:
+                self.proxy = new_proxy
+        # Rebuild the HTTP client for this attempt.
+        if getattr(self, "_http_client", None) is not None:
+            try:
+                self._http_client.close()
+            except Exception:
+                pass
+        client_kwargs = {"timeout": self._client_timeout}
+        if self.proxy:
+            client_kwargs["proxy"] = self.proxy
+            logger.info(
+                "SheerID HTTP proxy enabled (%s)", self._mask_proxy(self.proxy)
+            )
+        self._http_client = httpx.Client(**client_kwargs)
+        self._closed = False
+        import secrets
+
+        # Build the identity bundle from one consistent family.
+        family = random.choice(sheerid_headers.CONSISTENT_FAMILIES)
+        user_agent, platform, sec_ch_ua = family
+        accept_language = random.choice(sheerid_headers.LANGUAGES)
+        base = f"{user_agent}|{accept_language}|{sec_ch_ua}|{platform}"
+        nonce = secrets.token_hex(16)
+        seed = f"{base}|{nonce}"
+        device_fingerprint_hash = hashlib.sha256(seed.encode()).hexdigest()[:32]
+        trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
+        self.profile = BrowserProfile(
+            user_agent=user_agent,
+            accept_language=accept_language,
+            sec_ch_ua=sec_ch_ua,
+            sec_ch_ua_platform=platform,
+            device_fingerprint_hash=device_fingerprint_hash,
+            nonce=nonce,
+            trace_id=trace_id,
+        )
+        self.device_fingerprint = device_fingerprint_hash
+        self.attempt_no = getattr(self, "attempt_no", 0) + 1
+        logger.info(
+            "_new_attempt called from %s: verificationId=%s proxy=%s",
+            caller,
+            self.verification_id,
+            self._mask_proxy(self.proxy),
+        )
+        if self._display_url is None:
+            self._display_url = self.base_url
+        logger.info(
+            "Attempt %d started: fingerprint=%s ua=%s platform=%s language=%s "
+            "proxy=%s verificationId=%s nonce=%s",
+            self.attempt_no,
+            device_fingerprint_hash,
+            user_agent,
+            platform,
+            accept_language,
+            self._mask_proxy(self.proxy),
+            self.verification_id,
+            nonce,
+        )
+
+    @staticmethod
+    def _self_check(*args, **kwargs) -> None:
+        """Build one profile and compare build_headers output three times."""
+        import hashlib
+
+        profile = BrowserProfile(
+            user_agent=sheerid_headers.CONSISTENT_FAMILIES[0][0],
+            accept_language="en-US,en;q=0.9",
+            sec_ch_ua=sheerid_headers.CONSISTENT_FAMILIES[0][2],
+            sec_ch_ua_platform=sheerid_headers.CONSISTENT_FAMILIES[0][1],
+            device_fingerprint_hash=hashlib.sha256(b"self-check").hexdigest()[:32],
+            nonce="self-check",
+            trace_id=hashlib.sha256(b"self-check" + b"trace").hexdigest()[:32],
+        )
+        extra = {"Content-Type": "application/json"}
+        h1 = sheerid_headers.build_headers(profile, extra)
+        h2 = sheerid_headers.build_headers(profile, extra)
+        h3 = sheerid_headers.build_headers(profile, extra)
+        # span_id is intentionally per-request, so only the stable part of the
+        # headers (everything except the per-request trace fields) is compared.
+        volatile = {"newrelic", "traceparent", "tracestate"}
+        for h in (h1, h2, h3):
+            for key in volatile:
+                h.pop(key, None)
+        if h1 != h2 or h1 != h3:
+            raise RuntimeError(
+                "build_headers is not deterministic for one profile"
+            )
 
     @property
     def http_client(self) -> httpx.Client:
         """Get the HTTP client, raising if closed."""
         if self._closed:
             raise RuntimeError("Verifier has been closed")
+        if getattr(self, "_http_client", None) is None:
+            raise RuntimeError("Verifier has no open attempt")
         return self._http_client
 
     def set_captcha_token(self, token: str) -> None:
@@ -818,6 +924,7 @@ class BaseSheerIDVerifier:
         """
         try:
             with cls(verification_id) as verifier:
+                verifier._new_attempt()
                 return verifier._link_problem_from_state(
                     allow_email_loop=allow_email_loop
                 )
@@ -834,6 +941,7 @@ class BaseSheerIDVerifier:
         """
         try:
             with cls(verification_id) as verifier:
+                verifier._new_attempt()
                 state, _ = verifier._verification_state()
                 step = state.get("currentStep") if isinstance(state, dict) else None
                 return step if isinstance(step, str) else ""
@@ -1144,7 +1252,8 @@ class BaseSheerIDVerifier:
         """Close the verifier and release resources."""
         if not self._closed:
             try:
-                self._http_client.close()
+                if getattr(self, "_http_client", None) is not None:
+                    self._http_client.close()
             except Exception:
                 pass
             self._closed = True
@@ -1197,11 +1306,53 @@ class BaseSheerIDVerifier:
         )
         return True
 
+    def _network_retry(self) -> None:
+        """Retry after a network error: change the proxy only, keep identity.
+
+        The browser profile (nonce, fingerprint, user-agent, verificationId)
+        is deliberately left untouched. Only the proxy and the HTTP client are
+        rebuilt, so a transient network failure never resets the identity that
+        SheerID already saw.
+        """
+        changed = False
+        if self._proxy_pool_enabled and not self._fixed_proxy:
+            new_proxy = proxy_pool.next_proxy()
+            if new_proxy and new_proxy != self.proxy:
+                self.proxy = new_proxy
+                changed = True
+        # Rebuild the client only when the proxy actually changed, so a fixed
+        # proxy (or a pool that returned the same one) keeps its client and a
+        # transient failure does not discard a working connection.
+        if changed:
+            if getattr(self, "_http_client", None) is not None:
+                try:
+                    self._http_client.close()
+                except Exception:
+                    pass
+            client_kwargs = {"timeout": self._client_timeout}
+            if self.proxy:
+                client_kwargs["proxy"] = self.proxy
+            self._http_client = httpx.Client(**client_kwargs)
+            self._closed = False
+        logger.info(
+            "SheerID switched to another proxy after a network error (%s)",
+            self._mask_proxy(self.proxy),
+        )
+
     @staticmethod
-    def _generate_device_fingerprint() -> str:
-        """Generate a random 32-char hex device fingerprint."""
-        chars = "0123456789abcdef"
-        return "".join(random.choice(chars) for _ in range(32))
+    def _generate_device_fingerprint(nonce=None) -> str:
+        """Generate a 32-char hex device fingerprint.
+
+        Without ``nonce`` the result is random (legacy behaviour). With a
+        ``nonce`` it is deterministic, so the same nonce always yields the
+        same fingerprint.
+        """
+        if nonce is None:
+            chars = "0123456789abcdef"
+            return "".join(random.choice(chars) for _ in range(32))
+        import hashlib
+
+        return hashlib.sha256(str(nonce).encode()).hexdigest()[:32]
 
     @staticmethod
     def parse_verification_id(url: str) -> Optional[str]:
@@ -1342,9 +1493,32 @@ class BaseSheerIDVerifier:
         url: str,
         body: Optional[Dict] = None,
         timeout: Optional[float] = None,
+        use_network_retry: bool = True,
     ) -> Tuple[object, int]:
         """Perform the raw HTTP request and decode the JSON payload."""
-        headers = sheerid_headers.build_headers({"Content-Type": "application/json"})
+        if getattr(self, "profile", None) is None:
+            raise RuntimeError("No open attempt: call _new_attempt first")
+        extra = {"Content-Type": "application/json"}
+        if getattr(self, "_display_url", None):
+            extra["referer"] = self._display_url
+        headers = sheerid_headers.build_headers(self.profile, extra)
+        if "collectStudentPersonalInfo" in url or "emailLoop" in url:
+            _step = (
+                "collectStudentPersonalInfo"
+                if "collectStudentPersonalInfo" in url
+                else "emailLoop"
+            )
+            logger.info(
+                "Attempt %d start %s: fingerprint=%s user-agent=%s "
+                "sec-ch-ua=%s sec-ch-ua-platform=%s verificationId=%s",
+                self.attempt_no,
+                _step,
+                self.profile.device_fingerprint_hash,
+                self.profile.user_agent,
+                self.profile.sec_ch_ua,
+                self.profile.sec_ch_ua_platform,
+                self.verification_id,
+            )
         delay = sheerid_headers.request_delay()
         for attempt in (1, 2):
             if delay:
@@ -1375,16 +1549,37 @@ class BaseSheerIDVerifier:
                     data = response.text
                 return data, response.status_code
             except httpx.RequestError as e:
-                # A dead free proxy is the most common cause. Switch and retry
-                # once before the whole attempt is given up.
-                if attempt == 1 and self._rotate_proxy():
-                    logger.warning(
-                        "SheerID request failed on the current proxy (%s); "
-                        "retrying with another free proxy",
+                logger.error("SheerID request failed: %s", e)
+                if attempt == 1 and use_network_retry:
+                    # Network failure: keep the whole identity, rotate only the
+                    # proxy and rebuild the client with it.
+                    before_fp = self.profile.device_fingerprint_hash
+                    before_ua = self.profile.user_agent
+                    before_vid = self.verification_id
+                    before_request = url.rsplit("/", 1)[-1]
+                    self._network_retry()
+                    extra = {"Content-Type": "application/json"}
+                    if getattr(self, "_display_url", None):
+                        extra["referer"] = self._display_url
+                    headers = sheerid_headers.build_headers(self.profile, extra)
+                    logger.info(
+                        "keeping identity: fingerprint=%s ua=%s verificationId=%s",
+                        self.profile.device_fingerprint_hash,
+                        self.profile.user_agent,
+                        self.verification_id,
+                    )
+                    logger.info(
+                        "Retry in _send_request: request=%s reason=%s "
+                        "fingerprint_before=%s fingerprint_after=%s "
+                        "verificationId_before=%s verificationId_after=%s",
+                        before_request,
                         e,
+                        before_fp,
+                        self.profile.device_fingerprint_hash,
+                        before_vid,
+                        self.verification_id,
                     )
                     continue
-                logger.error("SheerID request failed: %s", e)
                 raise
             except Exception as e:
                 logger.error("SheerID request failed: %s", e)
@@ -1482,3 +1677,6 @@ class BaseSheerIDVerifier:
         return status_data.get("rewardCode") or (
             status_data.get("rewardData") or {}
         ).get("rewardCode")
+
+# Run the internal determinism check once at import time.
+BaseSheerIDVerifier._self_check()

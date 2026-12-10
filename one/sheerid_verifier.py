@@ -35,6 +35,7 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             my_sheerid_url=config.MY_SHEERID_URL,
             captcha_solver=get_solver(self.PLATFORM_KEY),
         )
+        self._display_url = config.referer_url(self.program_id, self.verification_id)
 
     def verify(
         self,

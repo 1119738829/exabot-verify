@@ -8,13 +8,15 @@ a desktop browser User-Agent, ``sec-ch-ua`` hints, ``clientname`` /
 ``clientversion`` and a valid New Relic trace.
 """
 import base64
+import hashlib
 import json
 import logging
 import os
 import random
 import time
 import uuid
-from typing import Dict
+from dataclasses import dataclass
+from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -35,16 +37,82 @@ PLATFORMS = (
     ('"macOS"', '"Chromium";v="132", "Google Chrome";v="132"'),
 )
 
+
+# Consistent browser families: one user-agent, one matching sec-ch-ua and one
+# matching sec-ch-ua-platform. Families that cannot be made consistent (for
+# example Safari or Firefox, which do not send a matching sec-ch-ua) are
+# deliberately left out, so no family is ever mixed with another.
+CONSISTENT_FAMILIES = (
+    (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
+        '"Windows"',
+        '"Chromium";v="132", "Google Chrome";v="132", "Not:A-Brand";v="99"',
+    ),
+    (
+        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
+        '"macOS"',
+        '"Chromium";v="132", "Google Chrome";v="132", "Not:A-Brand";v="99"',
+    ),
+    (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        '"Windows"',
+        '"Chromium";v="131", "Google Chrome";v="131", "Not:A-Brand";v="99"',
+    ),
+    (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0",
+        '"Windows"',
+        '"Chromium";v="132", "Microsoft Edge";v="132", "Not:A-Brand";v="99"',
+    ),
+)
+
+
+@dataclass(frozen=True)
+class BrowserProfile:
+    """One identity bundle: five values chosen together and fixed together."""
+
+    user_agent: str
+    accept_language: str
+    sec_ch_ua: str
+    sec_ch_ua_platform: str
+    device_fingerprint_hash: str
+    nonce: str = ""
+    trace_id: str = ""
+
+    def to_headers(self) -> Dict[str, str]:
+        """Return the HTTP headers that come from this profile."""
+        return {
+            "user-agent": self.user_agent,
+            "accept-language": self.accept_language,
+            "sec-ch-ua": self.sec_ch_ua,
+            "sec-ch-ua-platform": self.sec_ch_ua_platform,
+        }
+
 # Version of SheerID's browser client, reported by the real page.
 CLIENT_VERSION = "2.158.0"
 CLIENT_NAME = "jslib"
 
 
-def _newrelic_headers() -> Dict[str, str]:
-    """Build a New Relic browser trace, as the SheerID page does."""
-    trace_id = (uuid.uuid4().hex + uuid.uuid4().hex[:8])[:32]
+def _newrelic_headers(profile: Optional[BrowserProfile] = None) -> Dict[str, str]:
+    """Build a New Relic browser trace.
+
+    ``trace_id`` is taken from the profile (fixed for one attempt). ``span_id``
+    is fresh for every request, so different requests get different spans while
+    retries of the same request keep the headers built once.
+    """
+    if profile is not None and getattr(profile, "trace_id", ""):
+        trace_id = profile.trace_id
+    elif profile is not None:
+        trace_id = hashlib.sha256(
+            profile.device_fingerprint_hash.encode() + b"trace"
+        ).hexdigest()[:32]
+    else:
+        trace_id = hashlib.sha256(b"freebuff" + b"trace").hexdigest()[:32]
     span_id = uuid.uuid4().hex[:16]
-    timestamp = int(time.time() * 1000)
+    timestamp = 0
     payload = {
         "v": [0, 1],
         "d": {
@@ -63,28 +131,30 @@ def _newrelic_headers() -> Dict[str, str]:
     }
 
 
-def build_headers(extra: Dict[str, str] = None) -> Dict[str, str]:
-    """Return a full browser-like header set for one SheerID request."""
-    platform, ch_ua = random.choice(PLATFORMS)
+def build_headers(profile, extra: Optional[Dict[str, str]] = None) -> Dict[str, str]:
+    """Return a full browser-like header set for one SheerID request.
+
+    Every value comes from ``profile``; nothing is chosen randomly here.
+    """
     headers = {
         "accept": "application/json, text/plain, */*",
         "accept-encoding": "gzip, deflate, br",
-        "accept-language": random.choice(LANGUAGES),
+        "accept-language": profile.accept_language,
         "cache-control": "no-cache",
         "content-type": "application/json",
-        "sec-ch-ua": ch_ua,
+        "sec-ch-ua": profile.sec_ch_ua,
         "sec-ch-ua-mobile": "?0",
-        "sec-ch-ua-platform": platform,
+        "sec-ch-ua-platform": profile.sec_ch_ua_platform,
         "sec-fetch-dest": "empty",
         "sec-fetch-mode": "cors",
         "sec-fetch-site": "same-origin",
-        "user-agent": random.choice(USER_AGENTS),
+        "user-agent": profile.user_agent,
         "clientversion": CLIENT_VERSION,
         "clientname": CLIENT_NAME,
         "origin": "https://services.sheerid.com",
         "referer": "https://services.sheerid.com/",
     }
-    headers.update(_newrelic_headers())
+    headers.update(_newrelic_headers(profile))
     if extra:
         headers.update(extra)
     return headers

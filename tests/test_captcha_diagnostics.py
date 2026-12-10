@@ -123,6 +123,7 @@ class CaptchaRetryRegressionTests(unittest.TestCase):
         verifier = BaseSheerIDVerifier(
             verification_id="6b17eb4346e74774b0ab26d0", captcha_solver=solver
         )
+        verifier._new_attempt()
         verifier._http_client = FakeHTTPClient(responses)
         self.addCleanup(verifier.close)
         return verifier
@@ -254,6 +255,7 @@ class SolverStatusSemanticsTests(unittest.TestCase):
         ])
         solver._http_client = transport
         with BaseSheerIDVerifier(captcha_solver=solver) as first:
+            first._new_attempt()
             first._http_client = FakeHTTPClient([FakeResponse(sheerid_captcha_rejection(), 400)])
             _, status = first._request(
                 "POST", "mock", {"metadata": first._prepare_captcha({}), **first._captcha_body_fields()}
@@ -416,6 +418,7 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
 
         for token in (None, "manual-secret"):
             with Verifier(captcha_solver=solver) as verifier:
+                verifier._new_attempt()
                 verifier._http_client = FakeHTTPClient([FakeResponse(sheerid_captcha_rejection(), 400)])
                 message = AsyncMock()
                 result = asyncio.run(_verify_with_progress(verifier, token, message))
