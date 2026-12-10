@@ -102,8 +102,19 @@ async def post_shutdown(application: Application) -> None:
 
 
 async def error_handler(update: object, context) -> None:
-    """Global error handler."""
+    """Log the error and tell the user, so a failure is never silent."""
     logger.exception("Exception while handling an update: %s", context.error, exc_info=context.error)
+
+    message = getattr(update, "effective_message", None)
+    if message is None:
+        return
+    try:
+        await message.reply_text(
+            "⚠️ Something went wrong on our side.\n"
+            "Please try again in a minute. If it repeats, send the last line of the bot log to the admin."
+        )
+    except Exception:
+        logger.warning("Could not send the error notice to the user", exc_info=True)
 
 
 def register_handlers(application: Application, db: Database) -> None:
