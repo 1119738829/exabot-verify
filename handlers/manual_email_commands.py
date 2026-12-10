@@ -329,14 +329,27 @@ async def manual_email_reply(
                 "Send the link from the SheerID email, or the code alone."
             )
             return
+        # The bot accepts a full link or a bare code and extracts the token itself.
+        if "http" in text or "emailToken" in text or "verificationId" in text:
+            receipt = "استلمت: رابط"
+        else:
+            receipt = "استلمت: رمز"
+        status_message = session.get("status_message")
+        if status_message is not None:
+            await _safe_edit_text(status_message, receipt)
+        else:
+            await update.message.reply_text(receipt)
+        await asyncio.sleep(0)
+        extracted = "الرمز مستخرج، أُرسله لـSheerID…"
+        if status_message is not None:
+            await _safe_edit_text(status_message, extracted)
+        else:
+            await update.message.reply_text(extracted)
         box = session.get("code_queue")
         if box is not None:
             box.put(token)
         _sessions.pop(user_id, None)
-        # The status screen is the one message that carries the result. Editing it
-        # here keeps a second, never-updated message out of the chat.
         note = "✅ Code received. SheerID is finishing the verification..."
-        status_message = session.get("status_message")
         if status_message is not None:
             await _safe_edit_text(status_message, note)
         else:
@@ -462,6 +475,17 @@ async def _run(
             return box.get(timeout=CODE_WAIT_SECONDS) or None
         except queue.Empty:
             logger.warning("No SheerID email code from the user in time")
+            pending = asyncio.run_coroutine_threadsafe(
+                _safe_edit_text(
+                    session.get("status_message"),
+                    "انتهت المهلة، أرسل رابطًا جديدًا",
+                ),
+                loop,
+            )
+            try:
+                pending.result(timeout=10)
+            except Exception:
+                pass
             return None
         finally:
             session["code_queue"] = None

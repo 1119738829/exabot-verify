@@ -302,7 +302,7 @@ class StepFailureMessageTests(unittest.TestCase):
         text = _step_failure_message(self._result(["fraudRulesReject"]))
 
         self.assertIn("fraud-prevention rules", text)
-        self.assertIn("wait at least 24 hours", text)
+        self.assertIn("الرابط مات. افتح رابط عرض جديدًا وأرسله", text)
         self.assertNotIn("has closed that verification", text)
         self.assertIn("No automatic retry", text)
         self.assertIn("Refunded", text)
