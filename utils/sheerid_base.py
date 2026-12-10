@@ -8,7 +8,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
-from utils import temp_email
+from utils import proxy_pool, temp_email
 from utils.captcha_solver import CaptchaSolver
 from utils.verification_progress import report
 
@@ -93,6 +93,17 @@ class BaseSheerIDVerifier:
                 except Exception:
                     proxy = ""
         self.proxy = (proxy or "").strip()
+        # Free, open-source proxy pool: used only when no fixed proxy is set.
+        self._proxy_pool_enabled = False
+        if not self.proxy and proxy_pool.is_enabled():
+            self._proxy_pool_enabled = True
+            self.proxy = proxy_pool.next_proxy() or ""
+            if self.proxy:
+                logger.info(
+                    "SheerID free proxy pool picked a proxy (%s)",
+                    self._mask_proxy(self.proxy),
+                )
+        self._client_timeout = timeout
         client_kwargs = {"timeout": timeout}
         if self.proxy:
             client_kwargs["proxy"] = self.proxy
@@ -1144,6 +1155,29 @@ class BaseSheerIDVerifier:
             return "***@" + host
         return proxy
 
+    def _rotate_proxy(self) -> bool:
+        """Switch the verifier to another free proxy and rebuild its client.
+
+        Only the free pool rotates. A fixed ``SHEERID_PROXY`` is kept, because
+        the operator chose it. Returns True when a new proxy was installed.
+        """
+        if not self._proxy_pool_enabled:
+            return False
+        new_proxy = proxy_pool.next_proxy()
+        if not new_proxy or new_proxy == self.proxy:
+            return False
+        self.proxy = new_proxy
+        try:
+            self._http_client.close()
+        except Exception:
+            pass
+        self._http_client = httpx.Client(proxy=new_proxy, timeout=self._client_timeout)
+        logger.info(
+            "SheerID switched to another free proxy (%s)",
+            self._mask_proxy(new_proxy),
+        )
+        return True
+
     @staticmethod
     def _generate_device_fingerprint() -> str:
         """Generate a random 32-char hex device fingerprint."""
@@ -1292,22 +1326,35 @@ class BaseSheerIDVerifier:
     ) -> Tuple[object, int]:
         """Perform the raw HTTP request and decode the JSON payload."""
         headers = {"Content-Type": "application/json"}
-        try:
-            response = self.http_client.request(
-                method=method,
-                url=url,
-                json=body,
-                headers=headers,
-                timeout=timeout or 30.0,
-            )
+        for attempt in (1, 2):
             try:
-                data = response.json()
-            except Exception:
-                data = response.text
-            return data, response.status_code
-        except Exception as e:
-            logger.error("SheerID request failed: %s", e)
-            raise
+                response = self.http_client.request(
+                    method=method,
+                    url=url,
+                    json=body,
+                    headers=headers,
+                    timeout=timeout or 30.0,
+                )
+                try:
+                    data = response.json()
+                except Exception:
+                    data = response.text
+                return data, response.status_code
+            except httpx.RequestError as e:
+                # A dead free proxy is the most common cause. Switch and retry
+                # once before the whole attempt is given up.
+                if attempt == 1 and self._rotate_proxy():
+                    logger.warning(
+                        "SheerID request failed on the current proxy (%s); "
+                        "retrying with another free proxy",
+                        e,
+                    )
+                    continue
+                logger.error("SheerID request failed: %s", e)
+                raise
+            except Exception as e:
+                logger.error("SheerID request failed: %s", e)
+                raise
 
     def _upload_to_s3(self, upload_url: str, content: bytes, mime_type: str) -> bool:
         """Upload file bytes to a pre-signed upload URL.

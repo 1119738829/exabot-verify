@@ -82,6 +82,10 @@ SHEERID_CAPTCHA_PAGE_URL = _get_env_str(
 # because datacenter IPs are distrusted. Format: http://user:pass@host:port or
 # socks5://host:port. Leave empty to connect directly.
 SHEERID_PROXY = _get_env_str("SHEERID_PROXY", "")
+# Free, open-source proxy pool (utils/proxy_pool.py). Used only when
+# SHEERID_PROXY is empty and the flag is on. Public proxies are datacenter
+# IPs, so they are unstable and less trusted than a paid residential proxy.
+SHEERID_PROXY_POOL = _get_env_bool("SHEERID_PROXY_POOL", False)
 
 # Per-platform program IDs (override the defaults shipped in <platform>/config.py).
 # Every platform can be rotated independently, e.g.:
