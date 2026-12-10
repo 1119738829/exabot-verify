@@ -142,6 +142,9 @@ class BaseSheerIDVerifier:
         self.email_loop_address = ""
         self._attempt_verification_id = None
         self._attempt_start_fingerprint = ""
+        self._expected_step = None
+        self._state_check_consumed = False
+        self._checked_step = None
         # Start the first attempt automatically so _send_request never raises
         # "No open attempt" when a caller forgets to call _new_attempt.
         self._new_attempt()
@@ -925,9 +928,28 @@ class BaseSheerIDVerifier:
             f"{self.my_sheerid_url}/rest/v2/verification/{self.verification_id}",
         )
         if status == 200 and isinstance(data, dict):
+            step = data.get("currentStep")
+            expected = getattr(self, "_expected_step", None)
+            if (
+                expected is not None
+                and not getattr(self, "_state_check_consumed", False)
+            ):
+                if step != expected:
+                    logger.error(
+                        "state changed between checks: expected=%s got=%s",
+                        expected,
+                        step,
+                    )
+                    self._state_check_consumed = True
+                    raise SheerIDStepError(
+                        "state changed between checks",
+                        step="Verification state",
+                        current_step=step,
+                    )
+                self._state_check_consumed = True
             logger.info(
                 "SheerID reports currentStep=%s (verification %s)",
-                data.get("currentStep"),
+                step,
                 self.verification_id,
             )
             return data, status
@@ -939,39 +961,50 @@ class BaseSheerIDVerifier:
         )
         return None, status
 
+    def check_problem(self, allow_email_loop: bool = False) -> Optional[str]:
+        """Explain why this verifier's link cannot be used (instance version).
+
+        Works on the current HTTP client and profile; no new object is created.
+        """
+        self._checked_step = None
+        try:
+            state, status = self._verification_state()
+            if isinstance(state, dict):
+                step = state.get("currentStep")
+                self._checked_step = step if isinstance(step, str) else None
+        except Exception:
+            pass
+        return self._link_problem_from_state(allow_email_loop=allow_email_loop)
+
+    def check_step(self) -> str:
+        """Return the step SheerID reports for this verifier (instance version)."""
+        try:
+            state, _ = self._verification_state()
+            step = state.get("currentStep") if isinstance(state, dict) else None
+            self._checked_step = step if isinstance(step, str) else None
+            return step if isinstance(step, str) else ""
+        except Exception as exc:
+            logger.info("Link step check skipped (%s)", exc)
+            return ""
+
     @classmethod
     def link_problem(
         cls, verification_id: str, allow_email_loop: bool = False
     ) -> Optional[str]:
-        """Explain why a link cannot be used, before any credit is taken.
-
-        The check is best effort: a network problem returns ``None`` so the
-        normal run (which reports its own error) is not blocked.
-
-        ``allow_email_loop`` is for a command that asks its user for the emailed
-        code: a link already at the loop can still be finished there.
-        """
+        """Compatibility shim: create one verifier and delegate to check_problem."""
         try:
             with cls(verification_id) as verifier:
-                return verifier._link_problem_from_state(
-                    allow_email_loop=allow_email_loop
-                )
+                return verifier.check_problem(allow_email_loop=allow_email_loop)
         except Exception as exc:  # never block a run on the pre-check
             logger.info("Link pre-check skipped (%s)", exc)
             return None
 
     @classmethod
     def link_step(cls, verification_id: str) -> str:
-        """Return the step SheerID reports for a link, or '' when unknown.
-
-        A command uses this before it asks its user for details, so a link that
-        already waits at the email step can be named in the first message.
-        """
+        """Compatibility shim: create one verifier and delegate to check_step."""
         try:
             with cls(verification_id) as verifier:
-                state, _ = verifier._verification_state()
-                step = state.get("currentStep") if isinstance(state, dict) else None
-                return step if isinstance(step, str) else ""
+                return verifier.check_step()
         except Exception as exc:
             logger.info("Link step check skipped (%s)", exc)
             return ""

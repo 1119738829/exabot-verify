@@ -495,10 +495,13 @@ async def _run(
     def work() -> dict:
         with OneVerifier(verification_id) as verifier:
             running["verifier"] = verifier
+            # One identity from the pre-check to the end: reuse this client/profile.
+            problem = verifier.check_problem(allow_email_loop=True)
+            if problem:
+                raise RuntimeError(problem)
+            verifier._expected_step = verifier.check_step()
             email = details["email"]
             if auto:
-                # The bot's own mailbox: the code is read here, so the user
-                # answers nothing more.
                 inbox = temp_email.create_inbox(
                     details["first_name"], details["last_name"]
                 )

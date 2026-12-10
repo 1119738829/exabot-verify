@@ -132,6 +132,12 @@ class FakeVerifier:
     def __exit__(self, *exc):
         return False
 
+    def check_problem(self, allow_email_loop=False):
+        return None
+
+    def check_step(self):
+        return ""
+
 
 URL = "https://services.sheerid.com/verify/abc/?verificationId=cafe1234"
 

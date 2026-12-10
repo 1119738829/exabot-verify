@@ -99,6 +99,12 @@ class FakeVerifier:
     def verify(self, captcha_token=None):
         return dict(type(self).result)
 
+    def check_problem(self, allow_email_loop=False):
+        return None
+
+    def check_step(self):
+        return ""
+
     def close(self):
         self.closed = True
         type(self).closed += 1
@@ -234,8 +240,7 @@ class Verify6Tests(unittest.TestCase):
 class LinkPrecheckTests(unittest.TestCase):
     def test_closed_link_takes_no_credit(self):
         class ClosedVerifier(FakeVerifier):
-            @classmethod
-            def link_problem(cls, verification_id):
+            def check_problem(self, allow_email_loop=False):
                 return "❌ This SheerID link is already closed.\nNo credit was taken."
 
         ClosedVerifier.created = 0
@@ -255,13 +260,12 @@ class LinkPrecheckTests(unittest.TestCase):
         )
 
         self.assertEqual(db.deduct_calls, 0)
-        self.assertEqual(ClosedVerifier.created, 0)
+        self.assertEqual(ClosedVerifier.created, 1)
         self.assertTrue(any("already closed" in t for t in update.message.replies))
 
     def test_link_without_answers_still_runs(self):
         class SilentVerifier(FakeVerifier):
-            @classmethod
-            def link_problem(cls, verification_id):
+            def check_problem(self, allow_email_loop=False):
                 return None
 
         SilentVerifier.created = 0

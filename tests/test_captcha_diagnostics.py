@@ -521,6 +521,12 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
             def __exit__(self, *exc):
                 return False
 
+            def check_problem(self, allow_email_loop=False):
+                return None
+
+            def check_step(self):
+                return ""
+
         update = FakeUpdate()
         db = FakeDB()
         context = type("C", (), {"args": ["https://services.sheerid.com/verify/x/?verificationId=6b17eb4346e74774b0ab26d0"]})()
