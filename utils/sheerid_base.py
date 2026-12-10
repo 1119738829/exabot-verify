@@ -1350,6 +1350,7 @@ class BaseSheerIDVerifier:
             if delay:
                 time.sleep(random.uniform(delay * 0.5, delay * 1.5))
             try:
+                started = time.perf_counter()
                 response = self.http_client.request(
                     method=method,
                     url=url,
@@ -1357,6 +1358,17 @@ class BaseSheerIDVerifier:
                     headers=headers,
                     timeout=timeout or 30.0,
                 )
+                elapsed = time.perf_counter() - started
+                if elapsed >= 5.0:
+                    # A slow step is the first thing to look at when one
+                    # verification takes minutes; fast calls stay out of the log.
+                    logger.info(
+                        "Slow SheerID call: %s %s took %.1fs (HTTP %s)",
+                        method,
+                        url.rsplit("/", 1)[-1],
+                        elapsed,
+                        response.status_code,
+                    )
                 try:
                     data = response.json()
                 except Exception:

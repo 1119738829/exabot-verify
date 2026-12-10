@@ -289,6 +289,16 @@ async def _handle_standard_verification(
 
     semaphore = get_verification_semaphore(verification_type)
 
+    if semaphore.locked():
+        # Every slot is busy: say so at once instead of leaving the user with a
+        # message that looks frozen while the request waits in line.
+        await _safe_edit_text(
+            processing_msg,
+            f"⏳ {service_name}: all slots are busy right now.\n"
+            f"Verification ID: {verification_id}\n"
+            f"You are in the queue; this message changes when your run starts.",
+        )
+
     try:
         async with semaphore:
             with verifier_class(verification_id) as verifier:

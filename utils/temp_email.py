@@ -45,6 +45,7 @@ TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")
 CODE_ONLY = re.compile(r"\b(\d{6})\b")
 
 DEFAULT_TIMEOUT = 420.0
+DEFAULT_API_TIMEOUT = 12.0
 DEFAULT_POLL = 5.0
 # How often a waiting inbox reports its elapsed time to the caller.
 WAIT_REPORT_SECONDS = 30.0
@@ -60,6 +61,18 @@ def provider_name() -> str:
     """Return the configured provider (``guerrilla``, ``mailtm`` or ``mailgw``)."""
     value = (os.getenv("TEMP_EMAIL_PROVIDER") or "guerrilla").strip().lower()
     return value if value in ("guerrilla", "mailtm", "mailgw") else "guerrilla"
+
+
+def _api_timeout() -> float:
+    """Seconds allowed for one mailbox API call.
+
+    A mailbox provider that hangs must not hold a verification for 30 seconds
+    per provider, because ``create_inbox`` walks the whole list.
+    """
+    try:
+        return float(os.getenv("TEMP_EMAIL_API_TIMEOUT") or DEFAULT_API_TIMEOUT)
+    except ValueError:
+        return DEFAULT_API_TIMEOUT
 
 
 def _timeout() -> float:
@@ -201,7 +214,7 @@ class GuerrillaMailInbox(TempInbox):
     @classmethod
     def create(cls, first_name: str = "", last_name: str = "") -> "GuerrillaMailInbox":
         client = httpx.Client(
-            timeout=30.0,
+            timeout=httpx.Timeout(_api_timeout(), connect=min(6.0, _api_timeout())),
             headers={"User-Agent": BROWSER_UA},
             **_proxy_kwargs(),
         )
@@ -293,7 +306,9 @@ class MailTmInbox(TempInbox):
     def create(cls, first_name: str = "", last_name: str = "", api_base: str = MAILTM_API) -> "MailTmInbox":
         api_base = api_base.rstrip("/")
         client = httpx.Client(
-            timeout=30.0, headers={"User-Agent": BROWSER_UA}, **_proxy_kwargs()
+            timeout=httpx.Timeout(_api_timeout(), connect=min(6.0, _api_timeout())),
+            headers={"User-Agent": BROWSER_UA},
+            **_proxy_kwargs(),
         )
         domains = client.get(f"{api_base}/domains").json()
         domain = ""
