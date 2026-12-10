@@ -46,7 +46,10 @@ async def _safe_edit_text(
             if attempt == 2:
                 return
             await asyncio.sleep(min(float(getattr(exc, "retry_after", 2)), 5.0))
-        except TelegramError:
+        except TelegramError as exc:
+            # A silent failure left the user with a message that never changed,
+            # so the reason goes to the log at least once per edit.
+            logger.warning("Status message edit failed: %s", exc)
             return
 
 

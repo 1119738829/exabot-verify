@@ -333,7 +333,14 @@ async def manual_email_reply(
         if box is not None:
             box.put(token)
         _sessions.pop(user_id, None)
-        await update.message.reply_text("Code received. Finishing the verification...")
+        # The status screen is the one message that carries the result. Editing it
+        # here keeps a second, never-updated message out of the chat.
+        note = "✅ Code received. SheerID is finishing the verification..."
+        status_message = session.get("status_message")
+        if status_message is not None:
+            await _safe_edit_text(status_message, note)
+        else:
+            await update.message.reply_text(note)
         return
 
     name = session.get("name") or {}
@@ -405,6 +412,9 @@ async def _run(
         f"Deducted {COST} credit(s)\n\n"
         "Starting...",
     )
+
+    # The code reply edits this message, so the user sees one screen per run.
+    session["status_message"] = status
 
     asked: list = []
     # The verifier is built inside the worker thread, so its state is read
