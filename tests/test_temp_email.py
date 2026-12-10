@@ -47,6 +47,11 @@ class TokenParsingTests(unittest.TestCase):
             "123456",
         )
 
+    def test_token_copied_alone(self):
+        # A user may paste only the token, with no link around it.
+        self.assertEqual(temp_email.extract_email_token("  98f7a6b5c4  "), "98f7a6b5c4")
+        self.assertEqual(temp_email.extract_email_token("`98f7a6b5c4`"), "98f7a6b5c4")
+
     def test_no_token(self):
         self.assertIsNone(temp_email.extract_email_token("no code here"))
         self.assertIsNone(temp_email.extract_email_token(""))

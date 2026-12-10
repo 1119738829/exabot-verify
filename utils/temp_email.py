@@ -43,6 +43,8 @@ BROWSER_UA = (
 TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")
 # Some messages show the six digit code only.
 CODE_ONLY = re.compile(r"\b(\d{6})\b")
+# A user may copy the token alone, without the rest of the link.
+LONE_TOKEN = re.compile(r"[A-Za-z0-9_-]{8,}")
 
 DEFAULT_TIMEOUT = 420.0
 DEFAULT_API_TIMEOUT = 12.0
@@ -120,6 +122,10 @@ def extract_email_token(text: str) -> Optional[str]:
     match = TOKEN_IN_LINK.search(text)
     if match:
         return match.group(1)
+    # The token copied by itself: no link, no label, nothing else in the message.
+    bare = text.strip().strip("\"'`<>.,;:")
+    if LONE_TOKEN.fullmatch(bare):
+        return bare
     match = CODE_ONLY.search(text)
     if match:
         return match.group(1)
