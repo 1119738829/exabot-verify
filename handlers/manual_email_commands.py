@@ -273,11 +273,20 @@ async def verify7_command(
         return
 
     # This command supplies the emailed code itself, so a link that is already
-    # at the email step is usable here.
-    problem = OneVerifier.link_problem(verification_id, allow_email_loop=True)
+    # at the email step is usable here. One verifier is created here and reused
+    # later in _run, so the identity stays the same.
+    verifier = OneVerifier(verification_id)
+    try:
+        problem = verifier.check_problem(allow_email_loop=True)
+    except Exception as exc:
+        verifier.close()
+        await update.message.reply_text(f"❌ Link pre-check failed: {exc}")
+        return
     if problem:
+        verifier.close()
         await update.message.reply_text(problem)
         return
+    checked_step = verifier.check_step()
 
     name = NameGenerator.generate()
     _sessions[user_id] = {
@@ -287,12 +296,14 @@ async def verify7_command(
         "awaiting": "details",
         "code_queue": None,
         "name": {"first_name": name["first_name"], "last_name": name["last_name"]},
+        "verifier": verifier,
+        "checked_step": checked_step,
     }
     local = _local_part(name["first_name"], name["last_name"])
     reply = ASK_DETAILS.format(
         first_name=name["first_name"], last_name=name["last_name"], local=local
     )
-    if OneVerifier.link_step(verification_id) == "emailLoop":
+    if checked_step == "emailLoop":
         reply += EMAIL_STEP_NOTE
     await update.message.reply_text(f"Verification ID: {verification_id}\n\n" + reply)
 
@@ -311,6 +322,12 @@ async def manual_email_reply(
         return
 
     if text.lower() in ("/cancel", "cancel", "إلغاء"):
+        verifier = session.get("verifier")
+        if verifier is not None:
+            try:
+                verifier.close()
+            except Exception:
+                pass
         _sessions.pop(user_id, None)
         box = session.get("code_queue")
         if box is not None:
@@ -493,9 +510,12 @@ async def _run(
                 _sessions.pop(user_id, None)
 
     def work() -> dict:
-        with OneVerifier(verification_id) as verifier:
-            running["verifier"] = verifier
-            # One identity from the pre-check to the end: reuse this client/profile.
+        verifier = session.get("verifier")
+        owns_verifier = verifier is None
+        if owns_verifier:
+            verifier = OneVerifier(verification_id)
+        running["verifier"] = verifier
+        try:
             problem = verifier.check_problem(allow_email_loop=True)
             if problem:
                 raise RuntimeError(problem)
@@ -519,6 +539,12 @@ async def _run(
                 last_name=details["last_name"] or None,
                 email=email,
             )
+        finally:
+            try:
+                verifier.close()
+            except Exception:
+                pass
+            session["verifier"] = None
 
     try:
         result = await run_with_progress(

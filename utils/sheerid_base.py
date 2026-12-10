@@ -75,6 +75,13 @@ class BaseSheerIDVerifier:
         captcha_solver: Optional[CaptchaSolver] = None,
         proxy: Optional[str] = None,
     ):
+        import inspect
+
+        try:
+            _caller = inspect.stack()[1].function
+        except Exception:
+            _caller = "?"
+        logger.info("SheerIDVerifier created in %s", _caller)
         self.verification_id = verification_id
         # Set when a dead/expired verification is replaced by a fresh one, so
         # the handler can store and show the new id instead of the old link.
@@ -987,27 +994,6 @@ class BaseSheerIDVerifier:
             logger.info("Link step check skipped (%s)", exc)
             return ""
 
-    @classmethod
-    def link_problem(
-        cls, verification_id: str, allow_email_loop: bool = False
-    ) -> Optional[str]:
-        """Compatibility shim: create one verifier and delegate to check_problem."""
-        try:
-            with cls(verification_id) as verifier:
-                return verifier.check_problem(allow_email_loop=allow_email_loop)
-        except Exception as exc:  # never block a run on the pre-check
-            logger.info("Link pre-check skipped (%s)", exc)
-            return None
-
-    @classmethod
-    def link_step(cls, verification_id: str) -> str:
-        """Compatibility shim: create one verifier and delegate to check_step."""
-        try:
-            with cls(verification_id) as verifier:
-                return verifier.check_step()
-        except Exception as exc:
-            logger.info("Link step check skipped (%s)", exc)
-            return ""
 
     def _link_problem_from_state(self, allow_email_loop: bool = False) -> Optional[str]:
         """Return a user message when the link is already done or dead."""

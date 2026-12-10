@@ -227,10 +227,10 @@ class Verify7CommandTests(unittest.TestCase):
         manual._sessions.clear()
         FakeVerifier.created = 0
         # No network: the real pre-check asks SheerID about the link.
-        patcher = mock.patch.object(manual.OneVerifier, "link_problem", return_value=None)
+        patcher = mock.patch.object(manual.OneVerifier, "check_problem", return_value=None)
         patcher.start()
         self.addCleanup(patcher.stop)
-        step = mock.patch.object(manual.OneVerifier, "link_step", return_value="")
+        step = mock.patch.object(manual.OneVerifier, "check_step", return_value="")
         step.start()
         self.addCleanup(step.stop)
 
@@ -251,7 +251,7 @@ class Verify7CommandTests(unittest.TestCase):
     def test_a_link_at_the_email_step_says_so_at_once(self):
         update = FakeUpdate()
         with mock.patch.object(
-            manual.OneVerifier, "link_step", return_value="emailLoop"
+            manual.OneVerifier, "check_step", return_value="emailLoop"
         ):
             asyncio.run(manual.verify7_command(update, FakeContext([URL]), FakeDB()))
 
@@ -267,7 +267,7 @@ class Verify7CommandTests(unittest.TestCase):
     def test_closed_link_is_refused(self):
         db = FakeDB()
         with mock.patch.object(
-            manual.OneVerifier, "link_problem", return_value="❌ closed. No credit was taken."
+            manual.OneVerifier, "check_problem", return_value="❌ closed. No credit was taken."
         ):
             asyncio.run(
                 manual.verify7_command(FakeUpdate(), FakeContext([URL]), db)
