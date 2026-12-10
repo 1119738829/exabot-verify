@@ -8,7 +8,7 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 import httpx
 
-from utils import proxy_pool, temp_email
+from utils import proxy_pool, sheerid_headers, temp_email
 from utils.captcha_solver import CaptchaSolver
 from utils.verification_progress import report
 
@@ -989,6 +989,25 @@ class BaseSheerIDVerifier:
                         self.email_loop_address or "an earlier address",
                     )
                 return self._complete_email_loop(), status
+            # No code source yet: move the open loop to a fresh inbox the bot
+            # can read, then submit its token. A refused override keeps the
+            # earlier address, so its cancel is the only option left.
+            first = last = ""
+            if isinstance(body, dict):
+                first = str(body.get("firstName") or "")
+                last = str(body.get("lastName") or "")
+            inbox_address = self.inbox.address if self.inbox else self.prepare_email_inbox(first, last)
+            if inbox_address:
+                moved = self._override_email_loop_address(inbox_address)
+                if moved is not None and moved.get("currentStep") != "emailLoop":
+                    return moved, status
+                if moved is not None:
+                    self.email_loop_address = inbox_address
+                    return self._complete_email_loop(), status
+                logger.warning(
+                    "SheerID kept the earlier email address, so the bot cannot "
+                    "read the code; cancelling the loop"
+                )
             logger.info("SheerID is already at 'emailLoop'; cancelling it")
             return self._skip_email_loop(), status
         if current in ("docUpload", "pending", "success", "sso"):
@@ -1325,8 +1344,11 @@ class BaseSheerIDVerifier:
         timeout: Optional[float] = None,
     ) -> Tuple[object, int]:
         """Perform the raw HTTP request and decode the JSON payload."""
-        headers = {"Content-Type": "application/json"}
+        headers = sheerid_headers.build_headers({"Content-Type": "application/json"})
+        delay = sheerid_headers.request_delay()
         for attempt in (1, 2):
+            if delay:
+                time.sleep(random.uniform(delay * 0.5, delay * 1.5))
             try:
                 response = self.http_client.request(
                     method=method,

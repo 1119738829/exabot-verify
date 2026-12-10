@@ -1,5 +1,6 @@
 """SheerID Student Verifier - Gemini One Pro."""
 import logging
+import os
 from typing import Dict, Optional
 
 from utils.captcha_solver import CaptchaSolver, get_solver
@@ -72,11 +73,20 @@ class SheerIDVerifier(BaseSheerIDVerifier):
             school = config.SCHOOLS[school_id]
 
             if not email:
-                # A real inbox lets the bot read SheerID's email-loop message;
-                # the generated school address has no mailbox.
-                email = self.prepare_email_inbox(
-                    first_name, last_name
-                ) or generate_psu_email(first_name, last_name)
+                # ``school`` sends the school-domain address first: it matches
+                # the organization, so SheerID can accept it without a code.
+                # If SheerID still asks for a code, a temporary inbox is opened
+                # then and the loop is moved to it (see submit_collect_step).
+                mode = (os.getenv("SHEERID_EMAIL_MODE") or "inbox").strip().lower()
+                if mode == "school":
+                    email = generate_psu_email(first_name, last_name)
+                    logger.info("Using a school-domain email: %s", email)
+                else:
+                    # A real inbox lets the bot read SheerID's email-loop
+                    # message; the generated school address has no mailbox.
+                    email = self.prepare_email_inbox(
+                        first_name, last_name
+                    ) or generate_psu_email(first_name, last_name)
             if not birth_date:
                 birth_date = generate_birth_date()
 
