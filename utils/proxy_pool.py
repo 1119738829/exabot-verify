@@ -69,6 +69,8 @@ TEST_URL = "https://my.sheerid.com/"
 TEST_TIMEOUT = 6.0
 POOL_MAX = 25
 POOL_TTL = 600.0
+# How long an empty result is trusted before the lists are scanned again.
+EMPTY_TTL = 300.0
 
 _cache: dict = {"proxies": [], "built_at": 0.0}
 
@@ -193,12 +195,21 @@ def refresh(limit: Optional[int] = None, scan: Optional[int] = None) -> List[str
 
 
 def working_proxies() -> List[str]:
-    """Return the cached working list, rebuilding it when stale or empty."""
+    """Return the cached working list, rebuilding it when it is too old.
+
+    An empty result is kept for ``SHEERID_PROXY_POOL_EMPTY_TTL`` seconds. Without
+    that, a server where every free proxy fails would rescan thousands of entries
+    on every request and stall it for a minute or more each time.
+    """
     ttl = _env_float("SHEERID_PROXY_POOL_TTL", POOL_TTL)
-    stale = (time.time() - _cache["built_at"]) > ttl
-    if stale or not _cache["proxies"]:
+    empty_ttl = _env_float("SHEERID_PROXY_POOL_EMPTY_TTL", EMPTY_TTL)
+    age = time.time() - _cache.get("built_at", 0.0)
+    if not _cache.get("proxies"):
+        if not _cache.get("built_at") or age > empty_ttl:
+            refresh()
+    elif age > ttl:
         refresh()
-    return list(_cache["proxies"])
+    return list(_cache.get("proxies") or [])
 
 
 def next_proxy() -> Optional[str]:
