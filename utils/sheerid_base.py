@@ -140,14 +140,23 @@ class BaseSheerIDVerifier:
         self.email_loop_preexisting = False
         # The address the loop's code was sent to, when SheerID reports it.
         self.email_loop_address = ""
+        self._attempt_verification_id = None
+        self._attempt_start_fingerprint = ""
         # Start the first attempt automatically so _send_request never raises
         # "No open attempt" when a caller forgets to call _new_attempt.
         self._new_attempt()
 
-    def _new_attempt(self, caller: Optional[str] = None) -> None:
+    def _new_attempt(
+        self, caller: Optional[str] = None, force: bool = False
+    ) -> None:
         """Create one fresh attempt: profile, proxy, http client, attempt number.
 
         This is the only place a BrowserProfile and an httpx client are built.
+
+        The call is idempotent: when a profile already exists for the current
+        ``verification_id`` and ``force`` is False, the existing identity is
+        reused and nothing is rebuilt. ``force=True`` always burns the old
+        identity and builds a new one.
         """
         import hashlib
         import inspect
@@ -157,6 +166,23 @@ class BaseSheerIDVerifier:
                 caller = inspect.stack()[1].function
             except Exception:
                 caller = "?"
+
+        # Idempotency: reuse the existing identity when nothing changed.
+        if (
+            not force
+            and getattr(self, "profile", None) is not None
+            and getattr(self, "_attempt_verification_id", None) == self.verification_id
+        ):
+            logger.info(
+                "reusing identity: fingerprint=%s ua=%s verificationId=%s",
+                self.profile.device_fingerprint_hash,
+                self.profile.user_agent,
+                self.verification_id,
+            )
+            return
+
+        # Anything else burns the old identity and builds a new one.
+        logger.info("forced new identity: verificationId=%s", self.verification_id)
 
         # Rotate the free proxy between attempts only.
         if self._proxy_pool_enabled and not self._fixed_proxy:
@@ -219,6 +245,9 @@ class BaseSheerIDVerifier:
             self.verification_id,
             nonce,
         )
+        logger.info("Attempt identity hash: %s", device_fingerprint_hash)
+        self._attempt_verification_id = self.verification_id
+        self._attempt_start_fingerprint = device_fingerprint_hash
 
     @staticmethod
     def _self_check(*args, **kwargs) -> None:
@@ -924,7 +953,6 @@ class BaseSheerIDVerifier:
         """
         try:
             with cls(verification_id) as verifier:
-                verifier._new_attempt()
                 return verifier._link_problem_from_state(
                     allow_email_loop=allow_email_loop
                 )
@@ -941,7 +969,6 @@ class BaseSheerIDVerifier:
         """
         try:
             with cls(verification_id) as verifier:
-                verifier._new_attempt()
                 state, _ = verifier._verification_state()
                 step = state.get("currentStep") if isinstance(state, dict) else None
                 return step if isinstance(step, str) else ""
@@ -1498,6 +1525,17 @@ class BaseSheerIDVerifier:
         """Perform the raw HTTP request and decode the JSON payload."""
         if getattr(self, "profile", None) is None:
             raise RuntimeError("No open attempt: call _new_attempt first")
+        if "emailLoop" in url:
+            if getattr(self, "_attempt_start_fingerprint", None) and (
+                self.profile.device_fingerprint_hash
+                != self._attempt_start_fingerprint
+            ):
+                logger.error(
+                    "ERROR: identity fingerprint changed between attempt start "
+                    "(%s) and emailLoop (%s)",
+                    self._attempt_start_fingerprint,
+                    self.profile.device_fingerprint_hash,
+                )
         extra = {"Content-Type": "application/json"}
         if getattr(self, "_display_url", None):
             extra["referer"] = self._display_url
@@ -1533,7 +1571,14 @@ class BaseSheerIDVerifier:
                     timeout=timeout or 30.0,
                 )
                 elapsed = time.perf_counter() - started
-                if elapsed >= 5.0:
+                if method.upper() == "GET":
+                    logger.info(
+                        "GET %s took %.1fs (HTTP %s)",
+                        url,
+                        elapsed,
+                        response.status_code,
+                    )
+                elif elapsed >= 5.0:
                     # A slow step is the first thing to look at when one
                     # verification takes minutes; fast calls stay out of the log.
                     logger.info(
@@ -1548,6 +1593,16 @@ class BaseSheerIDVerifier:
                 except Exception:
                     data = response.text
                 return data, response.status_code
+            except httpx.TimeoutException as e:
+                logger.error("SheerID request timed out: %s", e)
+                if attempt == 1:
+                    logger.info(
+                        "Raising timeout to 90s and retrying the same request "
+                        "on the same identity"
+                    )
+                    timeout = 90.0
+                    continue
+                raise
             except httpx.RequestError as e:
                 logger.error("SheerID request failed: %s", e)
                 if attempt == 1 and use_network_retry:
