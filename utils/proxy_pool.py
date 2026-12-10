@@ -30,14 +30,42 @@ import httpx
 logger = logging.getLogger(__name__)
 
 # Open-source / free public proxy list endpoints (plain ``host:port`` text).
-DEFAULT_SOURCES = (
+GITHUB_SOURCES = (
     "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
     "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
     "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/http/data.txt",
-    "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=ipport&format=text",
 )
 
-TEST_URL = "https://services.sheerid.com/"
+
+def proxyscrape_url() -> str:
+    """Build the ProxyScrape list URL, with the account key when set.
+
+    ``PROXYSCRAPE_API_KEY`` raises the rate limit and gives a larger list.
+    ``PROXYSCRAPE_TIMEOUT`` and ``PROXYSCRAPE_ANONYMITY`` filter the result.
+    """
+    url = (
+        "https://api.proxyscrape.com/v4/free-proxy-list/get"
+        "?request=display_proxies&protocol=http&proxy_format=ipport&format=text"
+    )
+    key = (os.getenv("PROXYSCRAPE_API_KEY") or "").strip()
+    if key:
+        url += f"&api_key={key}"
+    timeout = (os.getenv("PROXYSCRAPE_TIMEOUT") or "").strip()
+    if timeout.isdigit():
+        url += f"&timeout={timeout}"
+    anonymity = (os.getenv("PROXYSCRAPE_ANONYMITY") or "").strip()
+    if anonymity:
+        url += f"&anonymity={anonymity}"
+    return url
+
+
+def default_sources():
+    """Return the built-in source list, including the ProxyScrape URL."""
+    return list(GITHUB_SOURCES) + [proxyscrape_url()]
+
+# The status endpoint host. A working proxy must reach it, not just the offer
+# page: my.sheerid.com is where the step states are read and written.
+TEST_URL = "https://my.sheerid.com/"
 TEST_TIMEOUT = 6.0
 POOL_MAX = 25
 POOL_TTL = 600.0
@@ -55,7 +83,7 @@ def _sources() -> List[str]:
     raw = (os.getenv("SHEERID_PROXY_POOL_SOURCES") or "").strip()
     if raw:
         return [item.strip() for item in raw.split(",") if item.strip()]
-    return list(DEFAULT_SOURCES)
+    return default_sources()
 
 
 def _env_float(name: str, default: float) -> float:
@@ -117,7 +145,9 @@ def test_proxy(proxy: str) -> bool:
     try:
         with httpx.Client(proxy=proxy, timeout=timeout) as client:
             response = client.get(test_url)
-            return response.status_code < 500
+            # A dead or captive proxy often answers one canned page; only a
+            # normal document answer proves the SheerID host was reached.
+            return response.status_code < 400
     except Exception:
         return False
 
