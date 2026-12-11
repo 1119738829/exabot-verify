@@ -397,14 +397,20 @@ class BaseSheerIDVerifier:
                 scheme, rest = "http", base
             if "@" in rest:
                 auth, host = rest.rsplit("@", 1)
-                # append session/geo suffixes to auth
-                if "-session-" not in auth:
-                    auth = f"{auth}-session-{self.session_id}"
-                if "-country-" not in auth:
-                    auth = f"{auth}-country-us"
-                if "-state-" not in auth:
+                # Split the password off the username so the session/geo
+                # suffixes attach to the username only (Bright Data format).
+                if ":" in auth:
+                    username, password = auth.split(":", 1)
+                else:
+                    username, password = auth, ""
+                if "-session-" not in username:
+                    username = f"{username}-session-{self.session_id}"
+                if "-country-" not in username:
+                    username = f"{username}-country-us"
+                if "-state-" not in username:
                     # prefer NY then PA fallback; default NY
-                    auth = f"{auth}-state-ny"
+                    username = f"{username}-state-ny"
+                auth = f"{username}:{password}" if password else username
                 base = f"{scheme}://{auth}@{host}"
         self.proxy = base
 

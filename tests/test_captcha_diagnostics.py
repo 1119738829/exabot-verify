@@ -527,6 +527,9 @@ class HandlerCaptchaOutcomeTests(unittest.TestCase):
             def check_step(self):
                 return ""
 
+            def open_browser(self, headless=False):
+                return True
+
         update = FakeUpdate()
         db = FakeDB()
         context = type("C", (), {"args": ["https://services.sheerid.com/verify/x/?verificationId=6b17eb4346e74774b0ab26d0"]})()

@@ -107,6 +107,9 @@ class FakeVerifier:
     def check_step(self):
         return ""
 
+    def open_browser(self, headless=False):
+        return True
+
     def close(self):
         self.closed = True
         type(self).closed += 1

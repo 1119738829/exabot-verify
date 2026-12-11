@@ -355,6 +355,14 @@ async def _handle_standard_verification(
     # and for the whole verification, so the identity never changes between them.
     verifier = verifier_class(verification_id)
     try:
+        # Open the real browser first, so the HTTP requests below carry the
+        # browser's User-Agent and cookies instead of an empty one.
+        try:
+            verifier.open_browser(headless=False)
+        except Exception as e:
+            verifier.close()
+            await update.message.reply_text(f"Browser unavailable: {e}")
+            return
         problem = verifier.check_problem()
         if problem:
             verifier.close()

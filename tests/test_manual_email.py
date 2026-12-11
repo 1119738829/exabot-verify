@@ -141,6 +141,9 @@ class FakeVerifier:
     def check_step(self):
         return ""
 
+    def open_browser(self, headless=False):
+        return True
+
 
 URL = "https://services.sheerid.com/verify/abc/?verificationId=cafe1234"
 
