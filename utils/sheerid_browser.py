@@ -16,6 +16,47 @@ logger = logging.getLogger(__name__)
 VIEWPORT = {"width": 1366, "height": 768}
 LOCALE = "en-US"
 TIMEZONE = "America/New_York"
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
+)
+IDENTITY_SCRIPT = """
+(() => {
+  const brands = [
+    { brand: 'Not.A/Brand', version: '99' },
+    { brand: 'Chromium', version: '136' },
+    { brand: 'Google Chrome', version: '136' }
+  ];
+  const platform = 'Windows';
+  const uaData = {
+    brands: brands,
+    platform: platform,
+    mobile: false,
+    getHighEntropyValues: async () => ({
+      brands: brands,
+      fullVersionList: brands,
+      platform: platform,
+      platformVersion: '10.0.0',
+      mobile: false,
+      architecture: 'x86',
+      bitness: '64',
+      model: '',
+      uaFullVersion: '136.0.0.0'
+    })
+  };
+  const define = (name, getter) => {
+    try {
+      Object.defineProperty(Navigator.prototype, name, {
+        get: getter, configurable: true
+      });
+    } catch (e) {}
+  };
+  define('userAgentData', () => uaData);
+  define('platform', () => 'Win32');
+  define('language', () => 'en-US');
+  define('languages', () => ['en-US', 'en']);
+})();
+"""
 
 
 def open_ctx(verification_id: str, url: Optional[str] = None, headless: bool = True):
@@ -75,7 +116,11 @@ class SheerIDBrowser:
                 viewport=VIEWPORT,
                 locale=LOCALE,
                 timezone_id=TIMEZONE,
+                user_agent=BROWSER_USER_AGENT,
             )
+            # Must run on the context before new_page(), so every page starts
+            # with the same UA-Data, platform and language.
+            self._context.add_init_script(IDENTITY_SCRIPT)
             self.page = self._context.new_page()
             self.page.on("framenavigated", self._log_navigation)
             logger.info(
@@ -98,10 +143,15 @@ class SheerIDBrowser:
             )
             self.user_agent = self.page.evaluate("navigator.userAgent")
             self.cookies = self._context.cookies()
+            identity = self.read_identity()
             logger.info(
-                "Browser navigator.userAgent=%s cookies=%d",
-                self.user_agent,
+                "Browser identity: userAgent=%s brands=%s platform=%s "
+                "cookies=%d url=%s",
+                identity["user_agent"],
+                identity["sec_ch_ua"],
+                identity["sec_ch_ua_platform"],
                 len(self.cookies),
+                self.page.url,
             )
             self._last_url = self.page.url
             return self
