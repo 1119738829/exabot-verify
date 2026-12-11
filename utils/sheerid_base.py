@@ -160,42 +160,59 @@ class BaseSheerIDVerifier:
     def open_browser(self, headless: bool = True) -> bool:
         """Open the real Chromium context for this verificationId, once.
 
-        The page goes to the offer URL. Its User-Agent and cookies are used by
-        the browser submit steps. Returns False when Chromium is unavailable;
-        the caller then keeps the HTTP path.
+        The page goes to the offer URL first. Its full identity is then used:
+        User-Agent, ``sec-ch-ua``, ``sec-ch-ua-platform`` and cookies. Chromium
+        failures are raised, never swallowed, so the caller can stop before any
+        credit is taken.
         """
         if self._browser is not None:
             return True
+        import hashlib
+        import secrets
+
         from . import sheerid_browser
 
         url = self._display_url or (
             f"{self.base_url}/verify/{self.program_id}/?verificationId={self.verification_id}"
         )
-        try:
-            browser = sheerid_browser.open_ctx(
-                self.verification_id, url, headless=headless
-            )
-            browser.open()
-        except Exception as exc:
-            logger.warning("Browser unavailable; continuing with HTTP: %s", exc)
-            return False
-        self._browser = browser
-        self._browser_ua = browser.user_agent or ""
-        logger.info(
-            "Browser identity adopted: verificationId=%s ua=%s cookies=%d",
-            self.verification_id,
-            self._browser_ua,
-            len(browser.cookies),
+        browser = sheerid_browser.open_ctx(
+            self.verification_id, url, headless=headless
         )
-        # Adopt the browser User-Agent without rebuilding the attempt, so the
-        # log shows no second attempt between link acceptance and the step.
-        if self.profile is not None and self._browser_ua:
-            import dataclasses
-
-            self.profile = dataclasses.replace(
-                self.profile, user_agent=self._browser_ua
-            )
-            self._attempt_start_ua = self._browser_ua
+        browser.open()
+        identity = browser.read_identity()
+        nonce = secrets.token_hex(16)
+        trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
+        self.profile = BrowserProfile(
+            user_agent=identity["user_agent"],
+            accept_language=identity["accept_language"],
+            sec_ch_ua=identity["sec_ch_ua"],
+            sec_ch_ua_platform=identity["sec_ch_ua_platform"],
+            nonce=nonce,
+            trace_id=trace_id,
+        )
+        self._browser = browser
+        self._browser_ua = self.profile.user_agent
+        self._attempt_start_ua = self.profile.user_agent
+        try:
+            self._http_client.cookies.clear()
+            for cookie in browser.cookies:
+                self._http_client.cookies.set(
+                    cookie.get("name", ""),
+                    cookie.get("value", ""),
+                    domain=cookie.get("domain", ""),
+                    path=cookie.get("path", "/"),
+                )
+        except Exception as exc:
+            logger.warning("Could not copy browser cookies to HTTP: %s", exc)
+        logger.info(
+            "Browser identity: navigator.userAgent=%s sec-ch-ua-platform=%s "
+            "sec-ch-ua=%s cookies=%d verificationId=%s",
+            self.profile.user_agent,
+            self.profile.sec_ch_ua_platform,
+            self.profile.sec_ch_ua,
+            len(browser.cookies),
+            self.verification_id,
+        )
         return True
 
     def open_ctx(self, headless: bool = True) -> bool:

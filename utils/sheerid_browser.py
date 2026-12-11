@@ -63,7 +63,14 @@ class SheerIDBrowser:
             ) from exc
         try:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(headless=self.headless)
+            self._browser = self._pw.chromium.launch(
+                headless=self.headless,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                ],
+            )
             self._context = self._browser.new_context(
                 viewport=VIEWPORT,
                 locale=LOCALE,
@@ -150,8 +157,8 @@ class SheerIDBrowser:
         except Exception as exc:
             logger.warning("Could not write the Turnstile token into the page: %s", exc)
 
-    def _browser_headers(self) -> Dict[str, str]:
-        """Read the headers the page itself reports (UA, hints, language)."""
+    def read_identity(self) -> Dict[str, str]:
+        """Read the full identity the browser reports for this context."""
         script = """
         () => {
           const d = navigator.userAgentData || {};
@@ -171,19 +178,39 @@ class SheerIDBrowser:
         info = self.page.evaluate(script) if self.page is not None else {}
         user_agent = info.get("ua") or self.user_agent
         language = info.get("languages") or info.get("language") or "en-US"
+        brands = info.get("brands") or ""
+        if not brands:
+            # Chromium always reports Chrome; derive a matching hint set.
+            import re
+
+            match = re.search(r"Chrome/(\d+)", user_agent)
+            version = match.group(1) if match else "0"
+            brands = (
+                f'"Chromium";v="{version}", "Google Chrome";v="{version}", '
+                '"Not:A-Brand";v="99"'
+            )
+        platform = info.get("platform") or "Windows"
+        return {
+            "user_agent": user_agent,
+            "accept_language": language,
+            "sec_ch_ua": brands,
+            "sec_ch_ua_platform": f'"{platform}"',
+        }
+
+    def _browser_headers(self) -> Dict[str, str]:
+        """Read the headers the page itself reports (UA, hints, language)."""
+        identity = self.read_identity()
         headers = {
             "content-type": "application/json",
             "accept": "application/json, text/plain, */*",
-            "accept-language": language,
-            "user-agent": user_agent,
+            "accept-language": identity["accept_language"],
+            "user-agent": identity["user_agent"],
             "origin": "https://services.sheerid.com",
             "referer": self.page.url if self.page is not None else self.url,
+            "sec-ch-ua": identity["sec_ch_ua"],
+            "sec-ch-ua-platform": identity["sec_ch_ua_platform"],
+            "sec-ch-ua-mobile": "?0",
         }
-        if info.get("brands"):
-            headers["sec-ch-ua"] = info["brands"]
-        if info.get("platform"):
-            headers["sec-ch-ua-platform"] = f'"{info["platform"]}"'
-        headers["sec-ch-ua-mobile"] = info.get("mobile") or "?0"
         return headers
 
     def post_json(

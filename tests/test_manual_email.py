@@ -248,15 +248,15 @@ class Verify7CommandTests(unittest.TestCase):
         self.assertTrue(session["name"]["first_name"])
         self.assertIn(session["name"]["first_name"], update.message.replies[0])
 
-    def test_a_link_at_the_email_step_says_so_at_once(self):
+    def test_no_sheerid_request_is_made_before_the_browser_opens(self):
         update = FakeUpdate()
         with mock.patch.object(
-            manual.OneVerifier, "check_step", return_value="emailLoop"
-        ):
+            manual.OneVerifier, "check_problem"
+        ) as problem, mock.patch.object(manual.OneVerifier, "check_step") as step:
             asyncio.run(manual.verify7_command(update, FakeContext([URL]), FakeDB()))
 
-        self.assertIn("already waited for an email", update.message.replies[0])
-        self.assertIn("asks SheerID to send its email", update.message.replies[0])
+        problem.assert_not_called()
+        step.assert_not_called()
 
     def test_no_credit_is_taken_before_the_details(self):
         db = FakeDB()
@@ -264,17 +264,12 @@ class Verify7CommandTests(unittest.TestCase):
 
         self.assertEqual(db.deduct_calls, 0)
 
-    def test_closed_link_is_refused(self):
+    def test_the_link_is_checked_in_the_worker_after_the_browser(self):
         db = FakeDB()
-        with mock.patch.object(
-            manual.OneVerifier, "check_problem", return_value="❌ closed. No credit was taken."
-        ):
-            asyncio.run(
-                manual.verify7_command(FakeUpdate(), FakeContext([URL]), db)
-            )
+        asyncio.run(manual.verify7_command(FakeUpdate(), FakeContext([URL]), db))
 
         self.assertEqual(db.deduct_calls, 0)
-        self.assertNotIn(100, manual._sessions)
+        self.assertIn(100, manual._sessions)
 
     def test_a_new_run_waits_while_a_code_is_asked(self):
         manual._sessions[100] = {"awaiting": "code", "code_queue": queue.Queue(maxsize=1)}

@@ -275,18 +275,11 @@ async def verify7_command(
     # This command supplies the emailed code itself, so a link that is already
     # at the email step is usable here. One verifier is created here and reused
     # later in _run, so the identity stays the same.
+    # The browser must open before the first SheerID request. The sync
+    # Playwright API cannot run inside this asyncio callback, so the browser
+    # and the two checks run first in the worker thread of _run.
     verifier = OneVerifier(verification_id)
-    try:
-        problem = verifier.check_problem(allow_email_loop=True)
-    except Exception as exc:
-        verifier.close()
-        await update.message.reply_text(f"❌ Link pre-check failed: {exc}")
-        return
-    if problem:
-        verifier.close()
-        await update.message.reply_text(problem)
-        return
-    checked_step = verifier.check_step()
+    checked_step = ""
 
     name = NameGenerator.generate()
     _sessions[user_id] = {
@@ -303,8 +296,6 @@ async def verify7_command(
     reply = ASK_DETAILS.format(
         first_name=name["first_name"], last_name=name["last_name"], local=local
     )
-    if checked_step == "emailLoop":
-        reply += EMAIL_STEP_NOTE
     await update.message.reply_text(f"Verification ID: {verification_id}\n\n" + reply)
 
 
@@ -516,11 +507,13 @@ async def _run(
             verifier = OneVerifier(verification_id)
         running["verifier"] = verifier
         try:
-            # One real Chromium context for this verificationId. The two
-            # browser-checked steps go out from inside this page.
+            # Browser first, then every SheerID request, on one identity.
             opener = getattr(verifier, "open_browser", None)
             if opener is not None:
-                opener()
+                try:
+                    opener()
+                except Exception as exc:
+                    raise RuntimeError(f"browser unavailable: {exc}") from exc
             problem = verifier.check_problem(allow_email_loop=True)
             if problem:
                 raise RuntimeError(problem)
