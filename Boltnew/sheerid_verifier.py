@@ -71,20 +71,36 @@ class SheerIDVerifier(BaseSheerIDVerifier):
         return None
 
     def create_verification(self) -> str:
-        """Request a new verificationId from my.sheerid.com using installPageUrl."""
-        body = {
-            "programId": self.program_id,
-            "installPageUrl": self.install_page_url,
-        }
-        data, status = self._request(
-            "POST", f"{config.MY_SHEERID_URL}/rest/v2/verification/", body
-        )
-        if status != 200 or not isinstance(data, dict) or not data.get("verificationId"):
-            raise Exception(
-                f"Verification creation failed (status {status}): {data}"
-            )
+        """Obtain a verificationId by letting SheerID create it in the browser."""
+        from utils import sheerid_browser
 
-        self.verification_id = data["verificationId"]
+        browser = sheerid_browser.open_ctx(
+            "pending", self.install_page_url, headless=False, proxy=self.proxy
+        )
+        browser.open()
+        vid = browser.extract_verification_id()
+        if not vid:
+            browser.close()
+            raise Exception("Verification creation failed: no verificationId in page")
+        self.verification_id = vid
+        self._browser = browser
+        self._browser_required = True
+        self._browser_ua = browser.user_agent
+        import hashlib, secrets
+
+        identity = browser.read_identity()
+        nonce = secrets.token_hex(16)
+        trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
+        from utils.sheerid_headers import BrowserProfile
+
+        self.profile = BrowserProfile(
+            user_agent=identity["user_agent"],
+            accept_language=identity["accept_language"],
+            sec_ch_ua=identity["sec_ch_ua"],
+            sec_ch_ua_platform=identity["sec_ch_ua_platform"],
+            nonce=nonce,
+            trace_id=trace_id,
+        )
         logger.info("Obtained verificationId: %s", self.verification_id)
         return self.verification_id
 

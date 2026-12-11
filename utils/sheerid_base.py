@@ -15,6 +15,18 @@ from utils.verification_progress import report
 
 logger = logging.getLogger(__name__)
 
+def human_pause(a, b):
+    """Pause for an uneven amount of time between ``a`` and ``b``.
+
+    Values larger than 10 are treated as milliseconds.
+    """
+    import time as _t
+    import random as _r
+    lo, hi = (a, b) if a <= 10 and b <= 10 else (a / 1000.0, b / 1000.0)
+    if lo > hi:
+        lo, hi = hi, lo
+    _t.sleep(_r.triangular(lo, hi, (lo + hi) / 2.0))
+
 
 class SheerIDStepError(Exception):
     """A SheerID step failed, keeping the evidence needed to explain why.
@@ -115,6 +127,19 @@ class BaseSheerIDVerifier:
             )
         self._browser = None
         self._browser_ua = ""
+        self.session_id = None
+        self.exit_ip = None
+        self.exit_country = None
+        self.exit_org = None
+        self.exit_asn = None
+        self.timezone = None
+        self.turnstile_ip = None
+        self.ua_consistency_hash = None
+        self.creation_mode = "reused"
+        self.attempt_log = {}
+        self.burned = False
+        self._burned_ids = set()
+        self.warmup_done = False
         # True once open_browser ran. A browser-checked step must then go out
         # from the page: the HTTP client has a different User-Agent and no
         # browser cookie, and SheerID answers that with fraudRulesReject.
@@ -161,28 +186,83 @@ class BaseSheerIDVerifier:
         # "No open attempt" when a caller forgets to call _new_attempt.
         self._new_attempt()
 
-    def open_browser(self, headless: bool = True) -> bool:
+    def open_browser(self, headless: bool = False) -> bool:
         """Open the real Chromium context for this verificationId, once.
 
-        The page goes to the offer URL first. Its full identity is then used:
-        User-Agent, ``sec-ch-ua``, ``sec-ch-ua-platform`` and cookies. Chromium
-        failures are raised, never swallowed, so the caller can stop before any
-        credit is taken.
+        The verification is created inside the browser only: when no
+        ``verification_id`` is known, the offer URL without an id is opened and
+        SheerID creates the record itself. Chromium failures are raised, never
+        swallowed, so the caller can stop before any credit is taken.
         """
         if self._browser is not None:
             return True
         import hashlib
         import secrets
+        import uuid
 
         from . import sheerid_browser
 
-        url = self._display_url or (
-            f"{self.base_url}/verify/{self.program_id}/?verificationId={self.verification_id}"
-        )
+        # Generate a sticky session id per attempt and build the proxy URL.
+        if not getattr(self, "session_id", None):
+            self.session_id = uuid.uuid4().hex
+        self._apply_session_proxy()
+
+        # Decide creation mode from the incoming link.
+        if self.verification_id:
+            self.creation_mode = "reused"
+            url = self._display_url or (
+                f"{self.base_url}/verify/{self.program_id}/"
+                f"?verificationId={self.verification_id}"
+            )
+        else:
+            self.creation_mode = "created"
+            url = f"{self.base_url}/verify/{self.program_id}/"
+
         browser = sheerid_browser.open_ctx(
-            self.verification_id, url, headless=headless, proxy=self.proxy
+            self.verification_id or "pending",
+            url,
+            headless=headless,
+            proxy=self.proxy,
+            timezone_id=getattr(self, "timezone", None),
         )
         browser.open()
+
+        # Preflight: confirm exit IP is US and not a hosting ASN.
+        self._browser = browser
+        try:
+            self.preflight()
+        except Exception:
+            self._browser = None
+            try:
+                browser.close()
+            except Exception:
+                pass
+            raise
+
+        # Warm up the session before the offer URL.
+        try:
+            browser.warm_up()
+        except Exception as exc:
+            logger.warning("Warm-up failed: %s", exc)
+        self.warmup_done = True
+
+        # Navigate to the offer URL if warm-up left us elsewhere.
+        if self.verification_id is None:
+            try:
+                extracted = browser.extract_verification_id()
+            except Exception:
+                extracted = None
+            if extracted:
+                self.verification_id = extracted
+                if self._display_url is None:
+                    self._display_url = (
+                        f"{self.base_url}/verify/{self.program_id}/"
+                        f"?verificationId={extracted}"
+                    )
+            if self.verification_id is None:
+                # Abort if unknown after 10s.
+                raise RuntimeError("Could not extract verificationId from the page")
+
         identity = browser.read_identity()
         nonce = secrets.token_hex(16)
         trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
@@ -211,18 +291,185 @@ class BaseSheerIDVerifier:
             logger.warning("Could not copy browser cookies to HTTP: %s", exc)
         logger.info(
             "Browser identity: navigator.userAgent=%s sec-ch-ua-platform=%s "
-            "sec-ch-ua=%s cookies=%d verificationId=%s",
+            "sec-ch-ua=%s cookies=%d verificationId=%s creation_mode=%s",
             self.profile.user_agent,
             self.profile.sec_ch_ua_platform,
             self.profile.sec_ch_ua,
             len(browser.cookies),
             self.verification_id,
+            self.creation_mode,
         )
+        # timezone from IP geo if available
+        if getattr(self, "timezone", None) is None:
+            self.timezone = browser.timezone_id
         return True
 
     def open_ctx(self, headless: bool = True) -> bool:
         """Alias for open_browser (the per-verification browser context)."""
         return self.open_browser(headless=headless)
+
+    def _apply_session_proxy(self) -> None:
+        """Inject session_id and US geo targeting into the proxy URL."""
+        import uuid
+
+        if not getattr(self, "session_id", None):
+            self.session_id = uuid.uuid4().hex
+        base = self.proxy
+        if not base:
+            # Fall back to env/config proxy.
+            base = os.getenv("SHEERID_PROXY", "") or ""
+            if not base:
+                try:
+                    import config as _config
+
+                    base = getattr(_config, "SHEERID_PROXY", "") or ""
+                except Exception:
+                    base = ""
+        if not base:
+            self.proxy = ""
+            return
+        # Bright Data style: append session + geo to the username.
+        if "brd.superproxy.io" in base or "brd-customer" in base:
+            if "://" in base:
+                scheme, rest = base.split("://", 1)
+            else:
+                scheme, rest = "http", base
+            if "@" in rest:
+                auth, host = rest.rsplit("@", 1)
+                # append session/geo suffixes to auth
+                if "-session-" not in auth:
+                    auth = f"{auth}-session-{self.session_id}"
+                if "-country-" not in auth:
+                    auth = f"{auth}-country-us"
+                if "-state-" not in auth:
+                    # prefer NY then PA fallback; default NY
+                    auth = f"{auth}-state-ny"
+                base = f"{scheme}://{auth}@{host}"
+        self.proxy = base
+
+    def preflight(self) -> bool:
+        """Confirm the exit IP is US and not a hosting/cloud ASN.
+
+        Retries up to 3 times with a new session_id. Raises on failure.
+        """
+        import json as _json
+
+        hosting_keywords = (
+            "amazon", "google", "microsoft", "digitalocean", "linode",
+            "ovh", "hetzner", "cloudflare", "azure", "aws", "hosting",
+            "datacenter", "data center",
+        )
+        last_error = None
+        for attempt in range(3):
+            # regenerate session id on retry
+            if attempt > 0:
+                import uuid
+
+                self.session_id = uuid.uuid4().hex
+                self._apply_session_proxy()
+            ipinfo = self._fetch_ipinfo()
+            if not isinstance(ipinfo, dict):
+                last_error = "no ipinfo response"
+                continue
+            country = str(ipinfo.get("country") or "")
+            org = str(ipinfo.get("org") or "")
+            ip = str(ipinfo.get("ip") or "")
+            org_l = org.lower()
+            is_hosting = any(k in org_l for k in hosting_keywords)
+            if country == "US" and not is_hosting:
+                self.exit_ip = ip
+                self.exit_country = country
+                self.exit_org = org
+                self.exit_asn = org
+                # timezone from ipinfo
+                tz = ipinfo.get("timezone") or ""
+                from . import sheerid_browser
+
+                self.timezone = sheerid_browser.timezone_for_region(tz)
+                logger.info(
+                    "preflight ok: ip=%s country=%s org=%s session=%s",
+                    ip,
+                    country,
+                    org,
+                    self.session_id,
+                )
+                try:
+                    logger.info(
+                        "attempt_measurement=%s",
+                        _json.dumps(
+                            {
+                                "exit_ip": ip,
+                                "asn": org,
+                                "country": country,
+                                "session_id": self.session_id,
+                                "ua": getattr(self.profile, "user_agent", ""),
+                                "viewport": getattr(
+                                    getattr(self, "_browser", None), "viewport", None
+                                ),
+                                "timezone": self.timezone,
+                                "creation_mode": self.creation_mode,
+                            }
+                        ),
+                    )
+                except Exception:
+                    pass
+                import hashlib as _h
+                self.ua_consistency_hash = _h.sha256((getattr(self.profile, "user_agent", "") or "").encode()).hexdigest()[:16]
+                self.attempt_log = {
+                    "exit_ip": ip,
+                    "ua_consistency_hash": self.ua_consistency_hash,
+                    "asn": org,
+                    "country": country,
+                    "ua": getattr(self.profile, "user_agent", ""),
+                    "viewport": getattr(
+                        getattr(self, "_browser", None), "viewport", None
+                    ),
+                    "timezone": self.timezone,
+                    "creation_mode": self.creation_mode,
+                    "session_id": self.session_id,
+                }
+                return True
+            last_error = f"country={country} org={org}"
+            logger.warning("preflight failed (%s); retrying", last_error)
+        raise RuntimeError(f"preflight failed after 3 attempts: {last_error}")
+
+    def _fetch_ipinfo(self) -> Optional[dict]:
+        # Try browser context first.
+        browser = getattr(self, "_browser", None)
+        for attr in ("_context", "context"):
+            ctx = getattr(browser, attr, None) if browser is not None else None
+            if ctx is not None and getattr(ctx, "request", None) is not None:
+                try:
+                    resp = ctx.request.get("https://ipinfo.io/json")
+                    try:
+                        return resp.json()
+                    except Exception:
+                        import json as _j
+
+                        return _j.loads(resp.text())
+                except Exception as exc:
+                    logger.warning("ipinfo via browser failed: %s", exc)
+        # Fallback to http client.
+        try:
+            resp = self.http_client.get("https://ipinfo.io/json", timeout=15.0)
+            return resp.json()
+        except Exception as exc:
+            logger.warning("ipinfo via http failed: %s", exc)
+            return None
+
+    def check_exit_ip_stable(self) -> bool:
+        """Return False (and log) if the exit IP changed."""
+        if not getattr(self, "exit_ip", None):
+            return True
+        info = self._fetch_ipinfo()
+        if isinstance(info, dict):
+            ip = info.get("ip")
+            if ip and ip != self.exit_ip:
+                logger.error(
+                    "exit IP changed: %s -> %s (aborting)", self.exit_ip, ip
+                )
+                return False
+        return True
 
     def _new_attempt(
         self, caller: Optional[str] = None, force: bool = False
@@ -260,12 +507,18 @@ class BaseSheerIDVerifier:
 
         # Anything else burns the old identity and builds a new one.
         logger.info("forced new identity: verificationId=%s", self.verification_id)
+        import uuid
+        self.session_id = uuid.uuid4().hex
+        self.exit_ip = None
+        self.creation_mode = "reused" if self.verification_id else "created"
 
         # Rotate the free proxy between attempts only.
         if self._proxy_pool_enabled and not self._fixed_proxy:
             new_proxy = proxy_pool.next_proxy()
             if new_proxy:
                 self.proxy = new_proxy
+        # Apply sticky session + geo to the proxy before building the client.
+        self._apply_session_proxy()
         # Rebuild the HTTP client for this attempt.
         if getattr(self, "_http_client", None) is not None:
             try:
@@ -284,10 +537,10 @@ class BaseSheerIDVerifier:
 
         # Build the rest of the identity. The User-Agent comes from the real
         # browser when one is open; the browser also supplies its cookies.
-        family = random.choice(sheerid_headers.CONSISTENT_FAMILIES)
-        default_ua, platform, sec_ch_ua = family
-        user_agent = self._browser_ua or default_ua
-        accept_language = random.choice(sheerid_headers.LANGUAGES)
+        user_agent = self._browser_ua or ""
+        platform = "Windows"
+        sec_ch_ua = ""
+        accept_language = "en-US,en;q=0.9"
         nonce = secrets.token_hex(16)
         trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
         self.profile = BrowserProfile(
@@ -328,10 +581,10 @@ class BaseSheerIDVerifier:
         import hashlib
 
         profile = BrowserProfile(
-            user_agent=sheerid_headers.CONSISTENT_FAMILIES[0][0],
+            user_agent="",
             accept_language="en-US,en;q=0.9",
-            sec_ch_ua=sheerid_headers.CONSISTENT_FAMILIES[0][2],
-            sec_ch_ua_platform=sheerid_headers.CONSISTENT_FAMILIES[0][1],
+            sec_ch_ua="",
+            sec_ch_ua_platform="",
             nonce="self-check",
             trace_id=hashlib.sha256(b"self-check" + b"trace").hexdigest()[:32],
         )
@@ -406,7 +659,20 @@ class BaseSheerIDVerifier:
             return False
         self._solve_attempted = True
         logger.info("Attempting automatic CAPTCHA solving...")
-        token = self.captcha_solver.solve_hcaptcha(page_url=page_url)
+        ua = getattr(self, "_browser_ua", None)
+        if not ua and getattr(self, "profile", None) is not None:
+            ua = getattr(self.profile, "user_agent", None)
+        kwargs = {"page_url": page_url}
+        try:
+            import inspect
+            sig = inspect.signature(self.captcha_solver.solve_hcaptcha)
+            if "proxy" in sig.parameters:
+                kwargs["proxy"] = getattr(self, "proxy", None)
+            if "user_agent" in sig.parameters:
+                kwargs["user_agent"] = ua
+        except Exception:
+            pass
+        token = self.captcha_solver.solve_hcaptcha(**kwargs)
         self._solver_state = dict(getattr(self.captcha_solver, "last_solve", {}) or {})
         if self._solver_state.get("create_requests"):
             logger.info(
@@ -1633,6 +1899,16 @@ class BaseSheerIDVerifier:
             data, status = self._send_request(method, url, body, timeout)
         except httpx.RequestError as exc:
             raise RuntimeError(f"{stage}: no confirmed response ({type(exc).__name__})") from exc
+        # Retry hygiene: mark burned identity on fraudRulesReject.
+        try:
+            ids = self._error_ids(data) if isinstance(data, dict) else []
+            if "fraudRulesReject" in ids or "fraudRulesReject" in str(data):
+                self.burned = True
+                if getattr(self, "verification_id", None):
+                    self._burned_ids.add(self.verification_id)
+                logger.warning("verificationId %s marked as burned", self.verification_id)
+        except Exception:
+            pass
         self._captcha_rejected = self._is_captcha_error(data)
         if self._captcha_rejected:
             self._captcha_accepted_by_sheerid = False
@@ -1683,6 +1959,11 @@ class BaseSheerIDVerifier:
         use_network_retry: bool = True,
     ) -> Tuple[object, int]:
         """Perform the raw HTTP request and decode the JSON payload."""
+        if not self.check_exit_ip_stable():
+            raise RuntimeError("exit IP changed; aborting")
+        if getattr(self, "_attempt_start_ua", "") and getattr(self, "profile", None) is not None:
+            if self.profile.user_agent != self._attempt_start_ua:
+                raise RuntimeError("User-Agent changed between layers")
         if getattr(self, "profile", None) is None:
             raise RuntimeError("No open attempt: call _new_attempt first")
         if "emailLoop" in url:

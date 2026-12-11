@@ -20,55 +20,21 @@ from typing import Dict, Optional
 
 logger = logging.getLogger(__name__)
 
-USER_AGENTS = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:134.0) Gecko/20100101 Firefox/134.0",
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0",
-    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.2 Safari/605.1.15",
-)
+USER_AGENTS = ()
+
 
 LANGUAGES = ("en-US,en;q=0.9", "en-US,en;q=0.9,es;q=0.8", "en-GB,en;q=0.9")
 
 # (sec-ch-ua-platform value, sec-ch-ua value)
-PLATFORMS = (
-    ('"Windows"', '"Chromium";v="132", "Google Chrome";v="132"'),
-    ('"macOS"', '"Chromium";v="132", "Google Chrome";v="132"'),
-)
+PLATFORMS = ()
+
 
 
 # Consistent browser families: one user-agent, one matching sec-ch-ua and one
 # matching sec-ch-ua-platform. Families that cannot be made consistent (for
 # example Safari or Firefox, which do not send a matching sec-ch-ua) are
 # deliberately left out, so no family is ever mixed with another.
-CONSISTENT_FAMILIES = (
-    (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-        '"Windows"',
-        '"Chromium";v="132", "Google Chrome";v="132", "Not.A/Brand";v="99"',
-    ),
-    (
-        "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36",
-        '"macOS"',
-        '"Chromium";v="132", "Google Chrome";v="132", "Not.A/Brand";v="99"',
-    ),
-    (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        '"Windows"',
-        '"Chromium";v="131", "Google Chrome";v="131", "Not.A/Brand";v="99"',
-    ),
-    (
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-        "(KHTML, like Gecko) Chrome/132.0.0.0 Safari/537.36 Edg/132.0.0.0",
-        '"Windows"',
-        '"Chromium";v="132", "Microsoft Edge";v="132", "Not.A/Brand";v="99"',
-    ),
-)
-
+CONSISTENT_FAMILIES = ()
 
 @dataclass(frozen=True)
 class BrowserProfile:

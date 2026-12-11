@@ -34,10 +34,7 @@ logger = logging.getLogger(__name__)
 GUERRILLA_API = "https://api.guerrillamail.com/ajax.php"
 MAILTM_API = "https://api.mail.tm"
 MAILGW_API = "https://api.mail.gw"
-BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
+BROWSER_UA = "Mozilla/5.0"
 
 # The SheerID mail carries a link that ends with ``?emailToken=<token>``.
 TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")

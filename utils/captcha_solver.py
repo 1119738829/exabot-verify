@@ -59,6 +59,8 @@ class CaptchaSolver:
         timeout: int = 120,
         sitekey: str = "",
         page_url: str = "https://services.sheerid.com/verify/",
+        proxy: Optional[str] = None,
+        user_agent: Optional[str] = None,
         task_type: str = "auto",
         poll_interval: int = 2,
         api_base: Optional[str] = None,
@@ -71,6 +73,8 @@ class CaptchaSolver:
         self.timeout = timeout
         self.sitekey = sitekey
         self.page_url = page_url
+        self.proxy = (proxy or "").strip() if proxy else ""
+        self.user_agent = (user_agent or "").strip() if user_agent else ""
         self.task_type = platforms.normalize_task_type(task_type)
         self.poll_interval = max(1, int(poll_interval or 2))
         self.capsolver_api_base = (
@@ -151,7 +155,11 @@ class CaptchaSolver:
     # Public API
     # ------------------------------------------------------------------
     def solve_hcaptcha(
-        self, sitekey: Optional[str] = None, page_url: Optional[str] = None
+        self,
+        sitekey: Optional[str] = None,
+        page_url: Optional[str] = None,
+        proxy: Optional[str] = None,
+        user_agent: Optional[str] = None,
     ) -> Optional[str]:
         """Solve a CAPTCHA challenge and return the token.
 
@@ -168,11 +176,15 @@ class CaptchaSolver:
 
         sitekey = sitekey or self.sitekey
         page_url = page_url or self.page_url
+        if proxy:
+            self.proxy = proxy
+        if user_agent:
+            self.user_agent = user_agent
         self._record_solve("idle", task_type=self.resolve_task_type(sitekey))
 
         try:
             if self.service == "capsolver":
-                return self._solve_capsolver(sitekey, page_url)
+                return self._solve_capsolver(sitekey, page_url, self.proxy, self.user_agent)
             if self.service == "2captcha":
                 return self._solve_2captcha(sitekey, page_url)
             if self.service == "anticaptcha":
@@ -350,7 +362,7 @@ class CaptchaSolver:
         "recaptcha": "ReCaptchaV3TaskProxyLess",
     }
 
-    def build_capsolver_task(self, task_type: str, sitekey: str, page_url: str) -> Optional[Dict]:
+    def build_capsolver_task(self, task_type: str, sitekey: str, page_url: str, proxy: str = "", user_agent: str = "") -> Optional[Dict]:
         """Build the ``task`` object sent to CapSolver ``createTask``."""
         task_name = self._CAPSOLVER_TASKS.get(task_type)
         if not task_name:
@@ -366,16 +378,23 @@ class CaptchaSolver:
                 "websiteKey": sitekey,
             }
         )
+        if proxy:
+            task["proxy"] = proxy
+        if user_agent:
+            task["userAgent"] = user_agent
+        if proxy:
+            task["proxyType"] = "http"
+
         if task_type == "recaptcha":
             # Required by ReCaptchaV3TaskProxyLess, otherwise CapSolver answers
             # with ERROR_INVALID_TASK_DATA.
             task["pageAction"] = self.page_action
         return task
 
-    def _solve_capsolver(self, sitekey: str, page_url: str) -> Optional[str]:
+    def _solve_capsolver(self, sitekey: str, page_url: str, proxy: str = "", user_agent: str = "") -> Optional[str]:
         """Solve a CAPTCHA through the CapSolver API."""
         task_type = self.resolve_task_type(sitekey)
-        task = self.build_capsolver_task(task_type, sitekey, page_url)
+        task = self.build_capsolver_task(task_type, sitekey, page_url, proxy, user_agent)
         if not task:
             return None
 
@@ -699,6 +718,8 @@ class CaptchaSolver:
             task_name=self._ANTICAPTCHA_TASKS.get(self.resolve_task_type(sitekey)),
             sitekey=sitekey,
             page_url=page_url,
+            proxy=self.proxy,
+            user_agent=self.user_agent,
         )
 
     def _solve_capmonster(self, sitekey: str, page_url: str) -> Optional[str]:
@@ -710,6 +731,8 @@ class CaptchaSolver:
             task_name=self._CAPMONSTER_TASKS.get(self.resolve_task_type(sitekey)),
             sitekey=sitekey,
             page_url=page_url,
+            proxy=self.proxy,
+            user_agent=self.user_agent,
         )
 
     def _solve_task_api(
@@ -720,6 +743,8 @@ class CaptchaSolver:
         task_name: Optional[str],
         sitekey: str,
         page_url: str,
+        proxy: str = "",
+        user_agent: str = "",
     ) -> Optional[str]:
         """Shared implementation for createTask/getTaskResult style APIs."""
         task_type = self.resolve_task_type(sitekey)
@@ -735,6 +760,10 @@ class CaptchaSolver:
                 "websiteKey": sitekey,
             }
         )
+        if proxy:
+            task["proxy"] = proxy
+        if user_agent:
+            task["userAgent"] = user_agent
         if task_type == "recaptcha":
             task["pageAction"] = self.page_action
 
