@@ -408,31 +408,36 @@ class BaseSheerIDVerifier:
                     username, password = auth.split(":", 1)
                 else:
                     username, password = auth, ""
-                # Strip any suffixes already present so a new session_id is
-                # actually applied on preflight retries.
-                for suffix in ("-session-", "-country-", "-state-"):
-                    idx = username.find(suffix)
-                    if idx != -1:
-                        username = username[:idx]
-                if "-session-" not in username:
-                    username = f"{username}-session-{self.session_id}"
-                if "-country-" not in username:
-                    username = f"{username}-country-us"
-                # State targeting is a Residential/Mobile-only feature on
-                # Bright Data: ISP and datacenter zones reject the suffix with
-                # HTTP 407. Only add it for zones that support it.
+                # Bright Data zones differ in what targeting they accept:
+                #   - Residential/Mobile: session, country, state, city, asn
+                #   - ISP/Datacenter/Static/allocated-IP: reject suffixes with 407
+                # To stay safe, only modify Residential/Mobile zones. Every other
+                # zone (ISP, datacenter, static, unknown) is used exactly as
+                # configured, which is what worked before the suffix logic.
                 zone = ""
                 if "-zone-" in username:
                     zone = username.split("-zone-", 1)[1].split("-", 1)[0]
                 zone_l = zone.lower()
-                isp_like = any(
-                    k in zone_l for k in ("isp", "dc", "datacenter", "static")
+                residential_like = any(
+                    k in zone_l for k in ("residential", "resi", "mobile")
                 )
-                if not isp_like and "-state-" not in username:
-                    # prefer NY then PA fallback; default NY
-                    username = f"{username}-state-ny"
-                auth = f"{username}:{password}" if password else username
-                base = f"{scheme}://{auth}@{host}"
+                if residential_like:
+                    # Strip any suffixes already present so a new session_id is
+                    # actually applied on preflight retries.
+                    for suffix in ("-session-", "-country-", "-state-"):
+                        idx = username.find(suffix)
+                        if idx != -1:
+                            username = username[:idx]
+                    if "-session-" not in username:
+                        username = f"{username}-session-{self.session_id}"
+                    if "-country-" not in username:
+                        username = f"{username}-country-us"
+                    if "-state-" not in username:
+                        # prefer NY then PA fallback; default NY
+                        username = f"{username}-state-ny"
+                    auth = f"{username}:{password}" if password else username
+                    base = f"{scheme}://{auth}@{host}"
+                # else: leave base unchanged (no suffixes)
         self.proxy = base
 
     def preflight(self) -> bool:
