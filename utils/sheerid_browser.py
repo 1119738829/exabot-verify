@@ -262,52 +262,82 @@ class SheerIDBrowser:
         }
         return headers
 
+    FETCH_SCRIPT = """
+    async ({url, payload, timeoutMs}) => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeoutMs);
+      try {
+        const response = await fetch(url, {
+          method: 'POST',
+          credentials: 'include',
+          headers: {'content-type': 'application/json'},
+          body: payload,
+          signal: controller.signal
+        });
+        const text = await response.text();
+        return {status: response.status, text: text, url: response.url};
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+    """
+
+    def _fetch_in_page(
+        self, url: str, payload: str, timeout_ms: int
+    ) -> Tuple[int, str]:
+        """Run the POST as a page fetch, so Chromium makes the headers."""
+        result = self.page.evaluate(
+            self.FETCH_SCRIPT,
+            {"url": url, "payload": payload, "timeoutMs": timeout_ms},
+        )
+        return int(result.get("status") or 0), result.get("text") or ""
+
     def post_json(
         self, url: str, body: Optional[Dict], timeout_ms: int = 90000
     ) -> Tuple[object, int]:
-        """POST JSON from inside the page and return (data, status).
+        """POST JSON from inside the open page and return (data, status).
 
-        Uses ``page.request.post``, so the request carries the page's cookies
-        and the headers the page reports. The page stays open.
+        The POST runs as a page ``fetch`` first, so Chromium writes the
+        cookies and the client hints itself and ``page.on('request')`` can
+        report them. When that fails, ``page.request.post`` is the fallback.
+        The page stays open.
         """
         if self.page is None:
             raise BrowserUnavailable("Browser page is not open")
         payload = json.dumps(body if isinstance(body, dict) else {})
-        headers = self._browser_headers()
         before = self.page.url
+        target = url.split("?")[0]
+        sent: Dict[str, str] = {}
+
+        def remember(request) -> None:
+            try:
+                if request.url.split("?")[0] == target:
+                    sent.clear()
+                    sent.update(request.headers)
+            except Exception:
+                return
+
+        self.page.on("request", remember)
         try:
-            response = self.page.request.post(
-                url, data=payload, headers=headers, timeout=timeout_ms
-            )
-            status = int(response.status)
-            text = response.text()
-        except Exception:
-            # If the API context refuses the request, run the same fetch inside
-            # the page. The browser still makes the cookies and headers.
-            script = """
-            async ({url, payload, timeoutMs}) => {
-              const controller = new AbortController();
-              const timer = setTimeout(() => controller.abort(), timeoutMs);
-              try {
-                const response = await fetch(url, {
-                  method: 'POST',
-                  credentials: 'include',
-                  headers: {'content-type': 'application/json'},
-                  body: payload,
-                  signal: controller.signal
-                });
-                const text = await response.text();
-                return {status: response.status, text: text, url: response.url};
-              } finally {
-                clearTimeout(timer);
-              }
-            }
-            """
-            result = self.page.evaluate(
-                script, {"url": url, "payload": payload, "timeoutMs": timeout_ms}
-            )
-            status = int(result.get("status") or 0)
-            text = result.get("text") or ""
+            try:
+                status, text = self._fetch_in_page(url, payload, timeout_ms)
+            except Exception as exc:
+                logger.warning(
+                    "In-page POST failed (%s); retrying with page.request", exc
+                )
+                response = self.page.request.post(
+                    url,
+                    data=payload,
+                    headers=self._browser_headers(),
+                    timeout=timeout_ms,
+                )
+                status = int(response.status)
+                text = response.text()
+        finally:
+            try:
+                self.page.remove_listener("request", remember)
+            except Exception:
+                pass
         after = self.page.url
         if after != before:
             logger.info("Browser URL changed after POST: %s -> %s", before, after)
@@ -315,6 +345,21 @@ class SheerIDBrowser:
             data = json.loads(text) if text else {}
         except Exception:
             data = text
+        if sent:
+            logger.info(
+                "Browser POST %s sent: sec-ch-ua=%s sec-ch-ua-platform=%s "
+                "user-agent=%s cookie=%s",
+                url.rsplit("/", 1)[-1],
+                sent.get("sec-ch-ua"),
+                sent.get("sec-ch-ua-platform"),
+                sent.get("user-agent"),
+                "present" if sent.get("cookie") else "missing",
+            )
+        else:
+            logger.warning(
+                "Browser POST %s: the request event did not report headers",
+                url.rsplit("/", 1)[-1],
+            )
         logger.info(
             "Browser POST %s -> HTTP %s (currentStep=%s, errorIds=%s)",
             url.rsplit("/", 1)[-1],
