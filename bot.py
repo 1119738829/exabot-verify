@@ -1,6 +1,7 @@
 """Telegram Bot Entry Point"""
 import asyncio
 import logging
+import re
 import os
 import signal
 from concurrent.futures import ThreadPoolExecutor
@@ -73,6 +74,37 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO,
 )
+
+
+class _TokenMaskingFilter(logging.Filter):
+    """Hide the Telegram bot token from every log line."""
+
+    _PATTERN = re.compile(r"bot\d+:[A-Za-z0-9_-]{20,}")
+
+    def filter(self, record):
+        try:
+            if isinstance(record.msg, str):
+                record.msg = self._mask(record.msg)
+            if isinstance(record.args, tuple):
+                record.args = tuple(
+                    self._mask(a) if isinstance(a, str) else a for a in record.args
+                )
+            elif isinstance(record.args, dict):
+                record.args = {
+                    k: (self._mask(v) if isinstance(v, str) else v)
+                    for k, v in record.args.items()
+                }
+        except Exception:
+            pass
+        return True
+
+    def _mask(self, text: str) -> str:
+        if BOT_TOKEN and BOT_TOKEN in text:
+            text = text.replace(BOT_TOKEN, "***")
+        return self._PATTERN.sub("bot***:***", text)
+
+
+logging.getLogger().addFilter(_TokenMaskingFilter())
 logger = logging.getLogger(__name__)
 
 
