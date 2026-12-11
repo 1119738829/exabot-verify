@@ -963,7 +963,14 @@ class BaseSheerIDVerifier:
         When the email carries a link and the browser is open, the link is
         opened first. A refused link falls back to posting the token.
         """
+        if not link and self.program_id and self.verification_id and token:
+            link = (
+                f"{self.base_url}/verify/{self.program_id}/"
+                f"?verificationId={self.verification_id}&emailToken={token}"
+            )
+            logger.info("Built the email link from the token: %s", link)
         if link and self._browser is not None:
+            logger.info("Browser opens %s", link)
             state = self._open_email_link(link)
             if state is not None:
                 return state
