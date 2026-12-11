@@ -1,7 +1,7 @@
 # SheerID Verification Configuration - YouTube Student Premium
 
 # SheerID API settings
-PROGRAM_ID = '67c8c14f5f17a83b745e3f82'
+PROGRAM_ID = '633f45d7295c0551ab43b87a'
 # Can be overridden with SHEERID_PROGRAM_ID_YOUTUBE (env) or /setprogram (live, no restart)
 SHEERID_BASE_URL = 'https://services.sheerid.com'
 MY_SHEERID_URL = 'https://my.sheerid.com'
