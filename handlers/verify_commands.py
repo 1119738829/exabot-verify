@@ -354,32 +354,31 @@ async def _handle_standard_verification(
     # One verifier (one HTTP client, one profile) is used for the pre-checks
     # and for the whole verification, so the identity never changes between them.
     verifier = verifier_class(verification_id)
-    try:
-        # Open the real browser first, so the HTTP requests below carry the
-        # browser's User-Agent and cookies instead of an empty one.
-        try:
-            verifier.open_browser(headless=False)
-        except Exception as e:
-            verifier.close()
-            await update.message.reply_text(f"Browser unavailable: {e}")
-            return
+    charged = {"value": False}
+
+    def work():
+        # Open the browser and run the pre-checks on one worker thread, so the
+        # Playwright objects stay in the same thread that later uses them.
+        opener = getattr(verifier, "open_browser", None)
+        if opener is not None:
+            try:
+                opener(headless=False)
+            except Exception as e:
+                raise RuntimeError(f"BROWSER_UNAVAILABLE::{e}") from e
         problem = verifier.check_problem()
         if problem:
-            verifier.close()
-            await update.message.reply_text(problem)
-            return
+            raise RuntimeError(f"SHEERID_PROBLEM::{problem}")
         checked_step = verifier.check_step()
         verifier._expected_step = checked_step
-
         if not db.deduct_balance(user_id, VERIFY_COST):
-            verifier.close()
-            await update.message.reply_text("Failed to deduct credits. Please try again later.")
-            return
+            raise RuntimeError("DEDUCT_FAILED")
+        charged["value"] = True
+        return verifier.verify(captcha_token=captcha_token)
 
+    try:
         processing_msg = await update.message.reply_text(
             f"Starting {service_name} verification...\n"
             f"Verification ID: {verification_id}\n"
-            f"Deducted {VERIFY_COST} credit(s)\n\n"
             f"{_queue_notice(captcha_token)}"
         )
 
@@ -394,9 +393,31 @@ async def _handle_standard_verification(
             )
 
         async with semaphore:
-            result = await _verify_with_progress(
-                verifier, captcha_token, processing_msg, service_name, verification_id
-            )
+            try:
+                result = await run_with_progress(
+                    work,
+                    _status_editor(processing_msg, service_name, verification_id),
+                    keep_typing=lambda: _keep_typing(processing_msg),
+                )
+            except RuntimeError as exc:
+                text = str(exc)
+                if text.startswith("BROWSER_UNAVAILABLE::"):
+                    await update.message.reply_text(
+                        f"Browser unavailable: {text[len('BROWSER_UNAVAILABLE::'):]}", 
+                    )
+                    return
+                if text.startswith("SHEERID_PROBLEM::"):
+                    await update.message.reply_text(
+                        text[len("SHEERID_PROBLEM::"):],
+                    )
+                    return
+                if text == "DEDUCT_FAILED":
+                    await _safe_edit_text(
+                        processing_msg,
+                        "Failed to deduct credits. Please try again later.",
+                    )
+                    return
+                raise
 
         db.add_verification(
             user_id,
@@ -432,7 +453,8 @@ async def _handle_standard_verification(
                 )
     except Exception as e:
         logger.error("%s verification error: %s", service_name, e)
-        db.add_balance(user_id, VERIFY_COST)
+        if charged["value"]:
+            db.add_balance(user_id, VERIFY_COST)
         if 'processing_msg' in locals() and processing_msg is not None:
             await _safe_edit_text(
                 processing_msg,
