@@ -115,6 +115,10 @@ class BaseSheerIDVerifier:
             )
         self._browser = None
         self._browser_ua = ""
+        # True once open_browser ran. A browser-checked step must then go out
+        # from the page: the HTTP client has a different User-Agent and no
+        # browser cookie, and SheerID answers that with fraudRulesReject.
+        self._browser_required = False
         self.captcha_token: Optional[str] = None
         self.captcha_solver = captcha_solver
         self._closed = False
@@ -191,6 +195,7 @@ class BaseSheerIDVerifier:
             trace_id=trace_id,
         )
         self._browser = browser
+        self._browser_required = True
         self._browser_ua = self.profile.user_agent
         self._attempt_start_ua = self.profile.user_agent
         try:
@@ -1639,12 +1644,28 @@ class BaseSheerIDVerifier:
                     start_ua,
                     self.profile.user_agent,
                 )
+        step_name = ""
+        if "collectStudentPersonalInfo" in url:
+            step_name = "collectStudentPersonalInfo"
+        elif "emailLoop" in url:
+            step_name = "emailLoop"
+        if (
+            method.upper() == "POST"
+            and step_name
+            and getattr(self, "_browser_required", False)
+            and self._browser is None
+        ):
+            raise RuntimeError(
+                f"The browser closed before the {step_name} step. "
+                "Not sending it from the HTTP client: its User-Agent and "
+                "cookies differ from the page SheerID already saw."
+            )
         # The two browser-checked steps go out from inside the open page, so
         # the browser supplies its own cookies and request headers.
         if (
             method.upper() == "POST"
             and self._browser is not None
-            and ("collectStudentPersonalInfo" in url or "emailLoop" in url)
+            and step_name
         ):
             if "collectStudentPersonalInfo" in url and self.captcha_token:
                 self._browser.inject_captcha_token(self.captcha_token)

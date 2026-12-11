@@ -1,4 +1,5 @@
 """Tests for the shared SheerID verifier base class."""
+import types
 import unittest
 
 from utils.sheerid_base import BaseSheerIDVerifier, SheerIDStepError
@@ -329,6 +330,49 @@ class LinkProblemTests(unittest.TestCase):
         text = self._verifier(None, 404)._link_problem_from_state()
 
         self.assertIn("does not know this link", text)
+
+
+class BrowserStepGuardTests(unittest.TestCase):
+    """A browser-checked step must never leave through the HTTP client."""
+
+    def _verifier(self):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        sent = []
+
+        def fake_request(**kwargs):
+            sent.append(kwargs)
+            return types.SimpleNamespace(
+                status_code=200,
+                json=lambda: (_ for _ in ()).throw(ValueError("not json")),
+                text="",
+            )
+
+        verifier._http_client = types.SimpleNamespace(request=fake_request)
+        return verifier, sent
+
+    def test_step_is_refused_when_the_browser_is_gone(self):
+        verifier, sent = self._verifier()
+        verifier._browser_required = True
+        verifier._browser = None
+
+        with self.assertRaises(RuntimeError) as caught:
+            verifier._send_request(
+                "POST", "https://x/step/emailLoop", {"emailToken": "t"}
+            )
+
+        self.assertIn("browser closed", str(caught.exception))
+        self.assertEqual(sent, [])
+
+    def test_step_without_a_browser_is_unchanged(self):
+        verifier, sent = self._verifier()
+        verifier._browser_required = False
+
+        verifier._send_request(
+            "POST", "https://x/step/collectStudentPersonalInfo", {"a": 1}
+        )
+
+        self.assertEqual(len(sent), 1)
 
 
 if __name__ == "__main__":

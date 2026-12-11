@@ -172,6 +172,17 @@ def _step_failure_message(result: dict) -> str:
             "No automatic retry was made.\n\n"
             f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee."
         )
+    if "fraudRulesReject" in (details.get("error_ids") or []):
+        # SheerID's risk rules refused the submission, so the link is dead and
+        # no status code or error list changes that. One short answer only.
+        return (
+            "❌ SheerID blocked this attempt\n"
+            "Its fraud rules refused the submission (fraudRulesReject).\n"
+            "This link cannot continue. Do not send it again.\n\n"
+            "Open the offer page again for a new link, then send it.\n"
+            "الرابط مات. افتح رابط عرض جديدًا وأرسله.\n\n"
+            f"Refunded {VERIFY_COST} bot credit(s)."
+        )
     status = details.get("http_status")
     current = details.get("current_step") or "unknown"
     error_ids = ", ".join(details.get("error_ids") or []) or "none"
@@ -183,22 +194,7 @@ def _step_failure_message(result: dict) -> str:
     ]
     if details.get("system_error_message"):
         lines.append(f"Details: {details['system_error_message']}")
-    if "fraudRulesReject" in (details.get("error_ids") or []):
-        # SheerID's own risk rules refused the submission. SheerID distrusted
-        # the server IP and the one-time inbox, not the link. Give one short
-        # answer: what happened, and the one change that helps.
-        lines += [
-            "",
-            "SheerID blocked this attempt with its fraud-prevention rules "
-            "(fraudRulesReject). The link can still be open, but this attempt "
-            "cannot continue. Do not send this link again.",
-            "",
-            "To make the next attempt pass: set SHEERID_PROXY to a residential "
-            "proxy, wait 1-2 hours, then open the offer page again for a new link.",
-            "",
-            "الرابط مات. افتح رابط عرض جديدًا وأرسله.",
-        ]
-    elif current == "error" or "invalidStep" in (details.get("error_ids") or []):
+    if current == "error" or "invalidStep" in (details.get("error_ids") or []):
         if str(step).startswith("Email loop"):
             lines += [
                 "",

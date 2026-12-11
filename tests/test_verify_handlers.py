@@ -302,14 +302,17 @@ class StepFailureMessageTests(unittest.TestCase):
             },
         }
 
-    def test_fraud_reject_does_not_say_the_link_is_closed(self):
+    def test_fraud_reject_is_one_short_message(self):
         text = _step_failure_message(self._result(["fraudRulesReject"]))
 
-        self.assertIn("fraud-prevention rules", text)
+        self.assertIn("fraud rules refused", text)
         self.assertIn("الرابط مات. افتح رابط عرض جديدًا وأرسله", text)
-        self.assertNotIn("has closed that verification", text)
-        self.assertIn("No automatic retry", text)
         self.assertIn("Refunded", text)
+        self.assertNotIn("has closed that verification", text)
+        # No status block, no advice list: one message the user can read.
+        self.assertNotIn("HTTP status", text)
+        self.assertNotIn("errorIds", text)
+        self.assertLessEqual(len(text.splitlines()), 8)
 
     def test_other_error_still_reports_a_closed_link(self):
         text = _step_failure_message(self._result(["invalidStep"]))
