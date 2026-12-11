@@ -234,6 +234,28 @@ class SheerIDBrowser:
         ) is None:
             logger.info("Browser URL changed: %s", url)
 
+    def goto(self, url: str, timeout_ms: int = 90000) -> str:
+        """Open ``url`` in the open page, like a click in the email.
+
+        Returns the page URL after the navigation. The cookies are refreshed,
+        because SheerID may set new ones on the way.
+        """
+        if self.page is None:
+            raise BrowserUnavailable("Browser page is not open")
+        logger.info("Browser opens %s", url)
+        self.page.goto(url, wait_until="domcontentloaded", timeout=timeout_ms)
+        try:
+            self.page.wait_for_load_state("networkidle", timeout=10000)
+        except Exception:  # a page that keeps a connection open must not stop us
+            pass
+        if self._context is not None:
+            try:
+                self.cookies = self._context.cookies()
+            except Exception:
+                pass
+        logger.info("Browser URL after opening the link: %s", self.page.url)
+        return self.page.url
+
     def inject_captcha_token(self, token: str) -> None:
         """Write the solved Turnstile token into the page field."""
         if not token or self.page is None:

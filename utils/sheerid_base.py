@@ -880,7 +880,8 @@ class BaseSheerIDVerifier:
             )
             if token:
                 report("SheerID email received; submitting its code.")
-                return self._submit_email_token(token)
+                link = getattr(self.inbox, "last_link", "") or ""
+                return self._submit_email_token(token, link=link)
             logger.warning(
                 "No SheerID email arrived; falling back to the email-loop cancel"
             )
@@ -922,8 +923,50 @@ class BaseSheerIDVerifier:
                 )
         raise AssertionError("the loop above always returns or raises")
 
-    def _submit_email_token(self, token: str) -> Dict:
-        """Send one emailed token to SheerID, like a click on the email link."""
+    def _open_email_link(self, link: str) -> Optional[Dict]:
+        """Open the link from SheerID's email in the open browser.
+
+        This is the exact action a person takes. SheerID's fraud rules accept
+        the click far more often than a JSON post of the bare token, so the
+        link is tried first. The verification state is returned when SheerID
+        left the email step; ``None`` means the caller should post the token.
+        """
+        report("Opening the link inside SheerID's email in the browser.")
+        try:
+            self._browser.goto(link)
+        except Exception as exc:
+            logger.warning("Could not open the email link in the browser: %s", exc)
+            return None
+        try:
+            state, status = self._verification_state()
+        except Exception as exc:  # a failed read must not skip the token post
+            logger.warning("Could not read the state after the email link: %s", exc)
+            return None
+        current = state.get("currentStep") if isinstance(state, dict) else None
+        if self._step_succeeded(state, status) and current != "emailLoop":
+            logger.info(
+                "Email loop completed by its link; verification is at %s", current
+            )
+            return state
+        logger.warning(
+            "The email link did not finish the loop (HTTP %s, currentStep=%s, "
+            "errorIds=%s)",
+            status,
+            current,
+            ", ".join(self._error_ids(state)) or "none",
+        )
+        return None
+
+    def _submit_email_token(self, token: str, link: str = "") -> Dict:
+        """Send one emailed token to SheerID, like a click on the email link.
+
+        When the email carries a link and the browser is open, the link is
+        opened first. A refused link falls back to posting the token.
+        """
+        if link and self._browser is not None:
+            state = self._open_email_link(link)
+            if state is not None:
+                return state
         data, status = self._request(
             "POST", self._step_url("emailLoop"), {"emailToken": token}
         )

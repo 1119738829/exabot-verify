@@ -41,6 +41,8 @@ BROWSER_UA = (
 
 # The SheerID mail carries a link that ends with ``?emailToken=<token>``.
 TOKEN_IN_LINK = re.compile(r"emailToken=([A-Za-z0-9_-]+)")
+# The whole verification link, so the browser can open it like a click.
+LINK_IN_TEXT = re.compile(r"https?://[^\s\"'<>]*[?&]emailToken=[A-Za-z0-9_-]+")
 # Some messages show the six digit code only.
 CODE_ONLY = re.compile(r"\b(\d{6})\b")
 # A user may copy the token alone, without the rest of the link.
@@ -132,6 +134,22 @@ def extract_email_token(text: str) -> Optional[str]:
     return None
 
 
+def extract_email_link(text: str) -> Optional[str]:
+    """Return the full verification link inside ``text``, or None.
+
+    Opening this link in the browser is the same action as a click in the
+    email, and SheerID's fraud rules accept it more often than a JSON post of
+    the bare token.
+    """
+    if not text:
+        return None
+    cleaned = text.replace("&amp;", "&")
+    match = LINK_IN_TEXT.search(cleaned)
+    if not match:
+        return None
+    return match.group(0).rstrip(".,;:)]\"'")
+
+
 class TempInbox:
     """A public mailbox that the verification can read its email from."""
 
@@ -140,6 +158,8 @@ class TempInbox:
     def __init__(self, address: str):
         self.address = address
         self.last_error = ""
+        # The verification link of the last email that carried one.
+        self.last_link = ""
         self.created_at = time.time()
 
     # -- provider hooks -------------------------------------------------
@@ -181,6 +201,7 @@ class TempInbox:
                 for text in self._sheerid_texts():
                     token = extract_email_token(text)
                     if token:
+                        self.last_link = extract_email_link(text) or ""
                         logger.info(
                             "SheerID email found in the temporary inbox (%s)",
                             self.provider,

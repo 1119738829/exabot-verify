@@ -7,7 +7,9 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from typing import Optional
 
+from telegram.error import NetworkError
 from telegram.ext import Application, CommandHandler, MessageHandler, PreCheckoutQueryHandler, filters
+from telegram.request import HTTPXRequest
 
 from config import BOT_TOKEN
 from database_mysql import Database
@@ -101,8 +103,37 @@ async def post_shutdown(application: Application) -> None:
     await stop_load_monitoring()
 
 
+class ResilientRequest(HTTPXRequest):
+    """Telegram request that retries a dropped connection.
+
+    A short network outage made the bot lose a reply and print a full
+    traceback. Transport failures are retried here with a growing delay; a
+    refusal from Telegram itself is passed through at once.
+    """
+
+    RETRY_DELAYS = (1.0, 3.0, 7.0)
+
+    async def do_request(self, *args, **kwargs):
+        for delay in self.RETRY_DELAYS:
+            try:
+                return await super().do_request(*args, **kwargs)
+            except NetworkError as exc:
+                logger.warning(
+                    "Telegram connection failed (%s); retrying in %.0fs",
+                    type(exc).__name__,
+                    delay,
+                )
+                await asyncio.sleep(delay)
+        return await super().do_request(*args, **kwargs)
+
+
 async def error_handler(update: object, context) -> None:
     """Log the error and tell the user, so a failure is never silent."""
+    if isinstance(context.error, NetworkError):
+        # The connection was down, so a second message would fail too. One
+        # short line is enough; a traceback here only hides real bugs.
+        logger.warning("Telegram connection problem: %s", context.error)
+        return
     logger.exception("Exception while handling an update: %s", context.error, exc_info=context.error)
 
     message = getattr(update, "effective_message", None)
@@ -269,6 +300,8 @@ async def _async_main() -> None:
         application = (
             Application.builder()
             .token(BOT_TOKEN)
+            .request(ResilientRequest())
+            .get_updates_request(ResilientRequest())
             .concurrent_updates(True)
             .post_init(post_init)
             .post_shutdown(post_shutdown)

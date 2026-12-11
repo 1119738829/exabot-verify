@@ -375,5 +375,44 @@ class BrowserStepGuardTests(unittest.TestCase):
         self.assertEqual(len(sent), 1)
 
 
+class EmailLinkTests(unittest.TestCase):
+    """The link in SheerID's email is opened in the browser before the post."""
+
+    def _verifier(self, state):
+        verifier = BaseSheerIDVerifier(verification_id="abc")
+        self.addCleanup(verifier.close)
+        opened = []
+        verifier._browser = types.SimpleNamespace(goto=opened.append)
+        verifier._verification_state = lambda: (state, 200)
+        posted = []
+
+        def fake_send(*args, **kwargs):
+            posted.append(args)
+            return {"currentStep": "docUpload"}, 200
+
+        verifier._send_request = fake_send
+        return verifier, opened, posted
+
+    def test_link_finishes_the_step_without_posting(self):
+        verifier, opened, posted = self._verifier({"currentStep": "docUpload"})
+
+        result = verifier._submit_email_token("tok", link="https://x/?emailToken=tok")
+
+        self.assertEqual(opened, ["https://x/?emailToken=tok"])
+        self.assertEqual(result["currentStep"], "docUpload")
+        self.assertEqual(posted, [])
+
+    def test_refused_link_falls_back_to_the_token_post(self):
+        verifier, opened, posted = self._verifier(
+            {"currentStep": "error", "errorIds": ["fraudRulesReject"]}
+        )
+
+        result = verifier._submit_email_token("tok", link="https://x/?emailToken=tok")
+
+        self.assertEqual(len(opened), 1)
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(result["currentStep"], "docUpload")
+
+
 if __name__ == "__main__":
     unittest.main()

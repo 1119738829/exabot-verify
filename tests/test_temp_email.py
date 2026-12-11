@@ -56,6 +56,18 @@ class TokenParsingTests(unittest.TestCase):
         self.assertIsNone(temp_email.extract_email_token("no code here"))
         self.assertIsNone(temp_email.extract_email_token(""))
 
+    def test_full_link_is_kept_for_the_browser(self):
+        body = (
+            "<a href=\"https://services.sheerid.com/verify/%s/"
+            "?verificationId=abc&amp;emailToken=98f7a6b5\">Verify</a>" % PROGRAM_ID
+        )
+        self.assertEqual(
+            temp_email.extract_email_link(body),
+            "https://services.sheerid.com/verify/%s/?verificationId=abc&emailToken=98f7a6b5"
+            % PROGRAM_ID,
+        )
+        self.assertIsNone(temp_email.extract_email_link("no link here"))
+
 
 class GuerrillaInboxTests(unittest.TestCase):
     def test_message_body_carries_the_token(self):
@@ -80,6 +92,8 @@ class GuerrillaInboxTests(unittest.TestCase):
         inbox = temp_email.GuerrillaMailInbox("jordan.lee482@sharklasers.com", "sid", client)
         token = inbox.wait_for_token(timeout=1, interval=0)
         self.assertEqual(token, "abc123def456")
+        # The browser needs the whole link, not only the token.
+        self.assertTrue(inbox.last_link.endswith("?emailToken=abc123def456"))
         self.assertEqual(client.requests[0]["f"], "check_email")
 
     def test_short_excerpt_is_completed_from_the_full_message(self):
