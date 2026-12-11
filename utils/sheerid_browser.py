@@ -20,6 +20,10 @@ BROWSER_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
     "(KHTML, like Gecko) Chrome/136.0.0.0 Safari/537.36"
 )
+UA_HINT = (
+    '"Not.A/Brand";v="99", "Chromium";v="136", '
+    '"Google Chrome";v="136"'
+)
 IDENTITY_SCRIPT = """
 (() => {
   const brands = [
@@ -207,7 +211,7 @@ class SheerIDBrowser:
         except Exception as exc:
             logger.warning("Could not write the Turnstile token into the page: %s", exc)
 
-    def read_identity(self) -> Dict[str, str]:
+    def read_identity(self) -> Dict[str, object]:
         """Read the full identity the browser reports for this context."""
         script = """
         () => {
@@ -229,22 +233,17 @@ class SheerIDBrowser:
         user_agent = info.get("ua") or self.user_agent
         language = info.get("languages") or info.get("language") or "en-US"
         brands = info.get("brands") or ""
-        if not brands:
-            # Chromium always reports Chrome; derive a matching hint set.
-            import re
-
-            match = re.search(r"Chrome/(\d+)", user_agent)
-            version = match.group(1) if match else "0"
-            brands = (
-                f'"Chromium";v="{version}", "Google Chrome";v="{version}", '
-                '"Not:A-Brand";v="99"'
-            )
+        brands_empty = not brands
+        if brands_empty:
+            logger.warning("brands empty in page; UA hint applied")
+            brands = UA_HINT
         platform = info.get("platform") or "Windows"
         return {
             "user_agent": user_agent,
             "accept_language": language,
             "sec_ch_ua": brands,
             "sec_ch_ua_platform": f'"{platform}"',
+            "brands_empty": brands_empty,
         }
 
     def _browser_headers(self) -> Dict[str, str]:
@@ -335,19 +334,24 @@ class SheerIDBrowser:
         return [str(item) for item in value if item]
 
     def close(self) -> None:
-        for item in (self._context, self._browser):
+        """Close page, context, browser and Playwright, in that order."""
+        page = self.page
+        context = self._context
+        browser = self._browser
+        playwright = self._pw
+        for item in (page, context, browser):
             try:
                 if item is not None:
                     item.close()
             except Exception:
                 pass
         try:
-            if self._pw is not None:
-                self._pw.stop()
+            if playwright is not None:
+                playwright.stop()
         except Exception:
             pass
+        self.page = None
         self._context = None
         self._browser = None
         self._pw = None
-        self.page = None
         logger.info("Browser context closed: verificationId=%s", self.verification_id)
