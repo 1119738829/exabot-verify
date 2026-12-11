@@ -9,6 +9,7 @@ import logging
 import os
 import queue
 import re
+import time
 from typing import Dict, Optional
 
 from telegram import Update
@@ -120,6 +121,20 @@ ASK_CODE_OLD_LINK = (
     "If you cannot: open the offer page again for a new link.\n\n"
     "The bot waits up to {minutes} minutes."
 )
+# A lost SheerID message would mean a long wait for nothing, so the bot asks
+# SheerID for one new email while the user is still looking at the question.
+RESEND_AFTER_SECONDS = 60.0
+RESEND_NOTE = (
+    "📨 The email is late, so the bot asked SheerID to send a new one to the "
+    "same address.\n"
+    "Open the newest email and send its link or code."
+)
+RESEND_LIMIT = (
+    "❌ SheerID will not send another email for this link: it has already sent "
+    "the maximum number of codes.\n"
+    "Open the offer page again, get a new link, and run the command with it."
+)
+
 # Shown when the link already waited at the email step before the user sends
 # an address: the bot then asks SheerID to move that loop to the new address.
 EMAIL_STEP_NOTE = (
@@ -473,21 +488,53 @@ async def _run(
             logger.error("Could not ask for the SheerID code: %s", exc)
             _sessions.pop(user_id, None)
             return None
-        try:
-            return box.get(timeout=CODE_WAIT_SECONDS) or None
-        except queue.Empty:
-            logger.warning("No SheerID email code from the user in time")
-            pending = asyncio.run_coroutine_threadsafe(
-                _safe_edit_text(
-                    session.get("status_message"),
-                    "انتهت المهلة، أرسل رابطًا جديدًا",
-                ),
-                loop,
-            )
+        def notify(text: str) -> None:
+            """Show one line on the run's status message, never raise."""
             try:
-                pending.result(timeout=10)
+                asyncio.run_coroutine_threadsafe(
+                    _safe_edit_text(session.get("status_message"), text),
+                    loop,
+                ).result(timeout=10)
             except Exception:
                 pass
+
+        started = time.monotonic()
+        resent = False
+        try:
+            while True:
+                remaining = CODE_WAIT_SECONDS - (time.monotonic() - started)
+                if remaining <= 0:
+                    break
+                try:
+                    code = box.get(timeout=min(30.0, remaining))
+                except queue.Empty:
+                    code = None
+                if code:
+                    return code
+                if resent or time.monotonic() - started < RESEND_AFTER_SECONDS:
+                    continue
+                resent = True
+                resend = getattr(verifier, "resend_email_loop_token", None)
+                status = 0
+                if resend is not None:
+                    try:
+                        status = int(resend() or 0)
+                    except Exception as exc:
+                        logger.warning("SheerID email resend failed: %s", exc)
+                if status == 429:
+                    # The link cannot send another code, so waiting only
+                    # delays the refund.
+                    logger.warning(
+                        "SheerID has sent the maximum number of email-loop "
+                        "codes for this link"
+                    )
+                    notify(RESEND_LIMIT)
+                    return None
+                if 200 <= status < 300:
+                    logger.info("SheerID sent a new email-loop code")
+                    notify(RESEND_NOTE)
+            logger.warning("No SheerID email code from the user in time")
+            notify("انتهت المهلة، أرسل رابطًا جديدًا")
             return None
         finally:
             session["code_queue"] = None

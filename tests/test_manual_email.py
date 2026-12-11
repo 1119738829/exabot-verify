@@ -42,10 +42,13 @@ class FakeUpdate:
 class FakeBot:
     def __init__(self):
         self.sent = []
+        self.messages = []
 
     async def send_message(self, chat_id, text):
         self.sent.append(text)
-        return FakeMessage()
+        message = FakeMessage()
+        self.messages.append(message)
+        return message
 
 
 class FakeContext:
@@ -484,6 +487,44 @@ class RunTests(unittest.TestCase):
 
         self.assertIn("old.student@soma.edu.pl", context.bot.sent[1])
         self.assertIn("Resend email", context.bot.sent[1])
+
+    def test_a_link_without_codes_left_stops_the_wait(self):
+        """SheerID's 429 means no more mail; waiting longer is pointless."""
+
+        class NoCodeVerifier(FakeVerifier):
+            ask_code = True
+
+            def resend_email_loop_token(self):
+                return 429
+
+            def verify(self, **kwargs):
+                self.email_token_provider()
+                raise RuntimeError("the SheerID email code was not received")
+
+        db = FakeDB()
+        context = FakeContext()
+        update = FakeUpdate()
+
+        with mock.patch.object(manual, "OneVerifier", NoCodeVerifier):
+            with mock.patch.object(manual, "CODE_WAIT_SECONDS", 1):
+                with mock.patch.object(manual, "RESEND_AFTER_SECONDS", 0):
+                    asyncio.run(
+                        manual._run(
+                            update,
+                            context,
+                            db,
+                            self._session(),
+                            {
+                                "first_name": "Alina",
+                                "last_name": "Trak",
+                                "email": "a@b.edu.pl",
+                            },
+                        )
+                    )
+
+        edits = [line for message in context.bot.messages for line in message.edits]
+        self.assertTrue(any(manual.RESEND_LIMIT in line for line in edits), edits)
+        self.assertEqual(db.balance, 10)
 
     def test_the_open_question_is_back_when_the_code_is_asked(self):
         """The details reply removes the session; the code reply still needs it."""

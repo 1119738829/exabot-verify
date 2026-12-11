@@ -808,13 +808,52 @@ class BaseSheerIDVerifier:
             return None
         if 200 <= (status or 0) < 300 and isinstance(data, dict) and not self._error_ids(data):
             return data
+        ids = self._error_ids(data)
+        if "invalidRequest" in ids:
+            # The program itself refuses the override, for every address. The
+            # loop keeps the address of its earlier try, so its code can never
+            # be read from a new one.
+            logger.warning(
+                "SheerID does not allow a new email address on this link's "
+                "email step (HTTP %s); the code stays with the address from "
+                "the earlier try",
+                status,
+            )
+            return None
         logger.warning(
             "SheerID refused the new email-loop address %s (HTTP %s, errorIds=%s)",
             address,
             status,
-            ", ".join(self._error_ids(data)) or "none",
+            ", ".join(ids) or "none",
         )
         return None
+
+    def resend_email_loop_token(self) -> int:
+        """Ask SheerID to send a new email-loop code; return the HTTP status.
+
+        ``GET /step/emailLoop/retry`` is SheerID's own resend, and it needs no
+        API token. It is used when the code does not arrive, because the first
+        message can be lost or filtered. ``429`` means the link has sent its
+        maximum number of codes (``maxEmailLoopAttemptsExceeded``), so that
+        link can never be finished and a new link is needed.
+        """
+        try:
+            data, status = self._request(
+                "GET", self._step_url("emailLoop") + "/retry"
+            )
+        except Exception as exc:
+            logger.warning("SheerID email resend failed: %s", exc)
+            return 0
+        status = int(status or 0)
+        if 200 <= status < 300:
+            logger.info("SheerID sent a new email-loop code")
+            return status
+        logger.warning(
+            "SheerID did not send a new email-loop code (HTTP %s, errorIds=%s)",
+            status,
+            ", ".join(self._error_ids(data)) or "none",
+        )
+        return status
 
     def _complete_email_loop(self) -> Dict:
         """Read SheerID's email and submit its token, like a human click.

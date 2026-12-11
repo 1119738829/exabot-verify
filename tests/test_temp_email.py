@@ -237,6 +237,40 @@ class EmailLoopCompletionTests(unittest.TestCase):
         self.assertIn("invalidEmailLoopToken", str(caught.exception))
         self.assertEqual(caught.exception.http_status, 400)
 
+    def test_resend_reports_a_sent_email(self):
+        verifier = self._verifier()
+        verifier._request = lambda *args, **kwargs: ({"currentStep": "emailLoop"}, 204)
+        self.assertEqual(verifier.resend_email_loop_token(), 204)
+
+    def test_resend_reports_the_attempt_limit(self):
+        verifier = self._verifier()
+        verifier._request = lambda *args, **kwargs: (
+            {"currentStep": "error", "errorIds": ["maxEmailLoopAttemptsExceeded"]},
+            429,
+        )
+        self.assertEqual(verifier.resend_email_loop_token(), 429)
+
+    def test_resend_uses_sheerids_retry_endpoint(self):
+        verifier = self._verifier()
+        calls = []
+
+        def fake_request(method, url, body=None, timeout=None):
+            calls.append((method, url))
+            return ({"currentStep": "emailLoop"}, 204)
+
+        verifier._request = fake_request
+        verifier.resend_email_loop_token()
+        self.assertEqual(
+            calls,
+            [
+                (
+                    "GET",
+                    f"https://services.sheerid.com/rest/v2/verification/"
+                    f"{VERIFICATION_ID}/step/emailLoop/retry",
+                )
+            ],
+        )
+
     def test_collect_step_uses_the_inbox(self):
         verifier = self._verifier()
         verifier._email_submitted_now = False
