@@ -266,13 +266,15 @@ async def verify7_command(
 
     if not context.args:
         await update.message.reply_text(
-            "Usage: /verify7 <SheerID URL>\n\n"
-            "Gemini One Pro only. This command writes a name the bot picks and "
-            "your own email address on the student card.\n"
-            "When SheerID sends a code to that inbox, the bot asks you for it.\n"
-            "Send the word auto to let the bot use its own temporary inbox and "
-            "read the code itself.\n\n"
-            f"Cost: {COST} credit(s)."
+            "📘 /verify7 — Gemini One Pro with your own email\n"
+            f"{RULE}\n"
+            "/verify7 <SheerID URL>\n"
+            "\n🧩 How it works\n"
+            "• The bot picks the name on the student card.\n"
+            "• You send an email inbox you can open.\n"
+            "• SheerID sends its code there; the bot asks you for it.\n"
+            "• Send the word auto to use the bot's own temporary inbox.\n"
+            f"\n💳 Cost: {COST} credit(s)."
         )
         return
 
@@ -375,16 +377,16 @@ async def manual_email_reply(
             return
         # The bot accepts a full link or a bare code and extracts the token itself.
         if "http" in text or "emailToken" in text or "verificationId" in text:
-            receipt = "استلمت: رابط"
+            receipt = "📥 Got it: link"
         else:
-            receipt = "استلمت: رمز"
+            receipt = "📥 Got it: code"
         status_message = session.get("status_message")
         if status_message is not None:
             await _safe_edit_text(status_message, receipt)
         else:
             await update.message.reply_text(receipt)
         await asyncio.sleep(0)
-        extracted = "الرمز مستخرج، أُرسله لـSheerID…"
+        extracted = "🔐 Code read — sending it to SheerID…"
         if status_message is not None:
             await _safe_edit_text(status_message, extracted)
         else:
@@ -559,7 +561,7 @@ async def _run(
                     logger.info("SheerID sent a new email-loop code")
                     notify(RESEND_NOTE)
             logger.warning("No SheerID email code from the user in time")
-            notify("انتهت المهلة، أرسل رابطًا جديدًا")
+            notify("⏰ Time is up. Send a new link when you are ready.")
             return None
         finally:
             session["code_queue"] = None

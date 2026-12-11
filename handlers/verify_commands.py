@@ -62,6 +62,37 @@ async def _safe_edit_text(
 # One frame per edit: the card moves, so the user sees the bot is alive.
 _SPINNER = itertools.cycle(("◐", "◓", "◑", "◒"))
 RULE = "━━━━━━━━━━━━━━"
+# A stage keyword maps to a rough share of the whole run. The newest stage
+# only moves the bar forward, so a late message never pulls it back.
+_STAGE_PROGRESS = (
+    (("checking the verification",), 5),
+    (("submitting one", "waiting for the", "submitting a task"), 15),
+    (("submitting information",), 25),
+    (("temporary mailbox", "asking sheerid to send its email"), 35),
+    (("waiting for the sheerid email",), 40),
+    (("email code", "email received"), 50),
+    (("skip the sso",), 55),
+    (("upload slot",), 60),
+    (("uploading document", "documents uploaded"), 80),
+    (("finalizing",), 90),
+    (("checking the review status",), 95),
+)
+
+
+def _progress_percent(stage: str) -> int:
+    """Return a 0-100 estimate for a stage, from its words only."""
+    text = (stage or "").lower()
+    percent = 0
+    for keys, value in _STAGE_PROGRESS:
+        if any(key in text for key in keys):
+            percent = max(percent, value)
+    return percent
+
+
+def _progress_bar(percent: int, width: int = 10) -> str:
+    """Draw the bar plus the percentage, e.g. ▰▰▰▱▱▱▱▱▱▱  30%."""
+    filled = max(0, min(width, int(round(percent / 100 * width))))
+    return "▰" * filled + "▱" * (width - filled) + f"  {percent:>3}%"
 
 
 async def _keep_typing(message) -> None:
@@ -75,15 +106,18 @@ async def _keep_typing(message) -> None:
 
 
 def _status_editor(message, service_name: str, verification_id: str):
-    """Edit one status message in place: a live card with ID, step and time."""
+    """Edit one status message in place: a live card with bar, ID and step."""
     started = time.monotonic()
+    highest = [0]
 
     async def edit(stage: str) -> None:
         elapsed = int(time.monotonic() - started)
+        highest[0] = max(highest[0], _progress_percent(stage))
         await _safe_edit_text(
             message,
             f"{next(_SPINNER)} {service_name}\n"
             f"{RULE}\n"
+            f"{_progress_bar(highest[0])}\n"
             f"🔗 ID: {verification_id}\n"
             f"⏱ Elapsed: {elapsed}s\n"
             f"⚙️ Step: {stage}",
@@ -138,7 +172,6 @@ def _submission_message(result: dict, service: str) -> str:
             f"🎉 {service}\n"
             f"{RULE}\n"
             "✅ SheerID approved this verification."
-            "\nتم التحقق بنجاح."
         )
     if result.get("session_replaced"):
         message += (
@@ -231,7 +264,6 @@ def _step_failure_message(result: dict) -> str:
                         "▶️ Get a new link from the offer page and send it here.",
                     )
                 ),
-                "🇸🇦 الرابط مات. افتح رابط عرض جديدًا وأرسله.",
             ]
         )
     status = details.get("http_status")

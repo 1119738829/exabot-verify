@@ -4,6 +4,8 @@ import unittest
 
 from handlers.verify_commands import (
     _handle_standard_verification,
+    _progress_bar,
+    _progress_percent,
     _step_failure_message,
     verify6_command,
 )
@@ -306,8 +308,9 @@ class StepFailureMessageTests(unittest.TestCase):
         text = _step_failure_message(self._result(["fraudRulesReject"]))
 
         self.assertIn("fraud rules refused", text)
-        self.assertIn("الرابط مات. افتح رابط عرض جديدًا وأرسله", text)
+        self.assertIn("offer page", text)
         self.assertIn("Refunded", text)
+        self.assertNotIn("\u0627\u0644\u0631\u0627\u0628\u0637", text)  # English only
         self.assertNotIn("has closed that verification", text)
         # No status block, no advice list: one message the user can read.
         self.assertNotIn("HTTP status", text)
@@ -318,6 +321,22 @@ class StepFailureMessageTests(unittest.TestCase):
         text = _step_failure_message(self._result(["invalidStep"]))
 
         self.assertIn("has closed that verification", text)
+
+
+class ProgressBarTests(unittest.TestCase):
+    def test_the_bar_moves_forward_along_the_flow(self):
+        start = _progress_percent("Checking the verification's current step with SheerID.")
+        upload = _progress_percent("Uploading document 1/1 to SheerID storage.")
+        finish = _progress_percent("Finalizing the document submission with SheerID.")
+
+        self.assertLess(start, upload)
+        self.assertLess(upload, finish)
+
+    def test_the_bar_shows_the_percentage(self):
+        self.assertIn("100%", _progress_bar(100))
+        self.assertIn("0%", _progress_bar(0))
+        self.assertEqual(_progress_bar(0).count("▰"), 0)
+        self.assertEqual(_progress_bar(100).count("▱"), 0)
 
 
 if __name__ == "__main__":
