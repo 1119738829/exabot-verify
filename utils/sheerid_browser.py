@@ -63,12 +63,50 @@ IDENTITY_SCRIPT = """
 """
 
 
-def open_ctx(verification_id: str, url: Optional[str] = None, headless: bool = True):
+def playwright_proxy(proxy: str) -> Optional[Dict[str, str]]:
+    """Turn ``http://user:pass@host:port`` into a Playwright proxy dict.
+
+    The browser must use the same exit IP as the HTTP client. SheerID's risk
+    rules reject a datacenter IP, so the browser steps fail without it.
+    """
+    value = (proxy or "").strip()
+    if not value:
+        return None
+    server = value
+    username = ""
+    password = ""
+    if "://" in server:
+        scheme, rest = server.split("://", 1)
+        server = f"{scheme}://{rest}"
+    after_scheme = server.split("://", 1)[-1]
+    if "@" in after_scheme:
+        auth, host = after_scheme.rsplit("@", 1)
+        if ":" in auth:
+            username, password = auth.split(":", 1)
+        else:
+            username = auth
+        prefix = server.split("://", 1)[0] + "://" if "://" in server else ""
+        server = f"{prefix}{host}"
+    config = {"server": server}
+    if username:
+        config["username"] = username
+    if password:
+        config["password"] = password
+    return config
+
+
+def open_ctx(
+    verification_id: str,
+    url: Optional[str] = None,
+    headless: bool = True,
+    proxy: str = "",
+):
     """Open one independent Chromium context for one verificationId.
 
     The page goes to the real offer URL, unchanged. When ``url`` is omitted,
     the public SheerID verify URL for the id is used. The context uses a fixed
-    viewport, locale and timezone. Returns ``SheerIDBrowser`` or raises when
+    viewport, locale and timezone. ``proxy`` sends the browser through the
+    same proxy as the HTTP client. Returns ``SheerIDBrowser`` or raises when
     Chromium cannot start.
     """
     if not url:
@@ -76,7 +114,9 @@ def open_ctx(verification_id: str, url: Optional[str] = None, headless: bool = T
             "https://services.sheerid.com/verify/"
             f"?verificationId={verification_id}"
         )
-    return SheerIDBrowser(verification_id=verification_id, url=url, headless=headless)
+    return SheerIDBrowser(
+        verification_id=verification_id, url=url, headless=headless, proxy=proxy
+    )
 
 
 class BrowserUnavailable(RuntimeError):
@@ -86,10 +126,17 @@ class BrowserUnavailable(RuntimeError):
 class SheerIDBrowser:
     """One Chromium context and page for one verificationId."""
 
-    def __init__(self, verification_id: str, url: str, headless: bool = True):
+    def __init__(
+        self,
+        verification_id: str,
+        url: str,
+        headless: bool = True,
+        proxy: str = "",
+    ):
         self.verification_id = verification_id
         self.url = url
         self.headless = headless
+        self.proxy = proxy
         self._pw = None
         self._browser = None
         self._context = None
@@ -108,14 +155,19 @@ class SheerIDBrowser:
             ) from exc
         try:
             self._pw = sync_playwright().start()
-            self._browser = self._pw.chromium.launch(
-                headless=self.headless,
-                args=[
+            launch_kwargs = {
+                "headless": self.headless,
+                "args": [
                     "--disable-blink-features=AutomationControlled",
                     "--no-sandbox",
                     "--disable-dev-shm-usage",
                 ],
-            )
+            }
+            proxy_config = playwright_proxy(self.proxy)
+            if proxy_config:
+                launch_kwargs["proxy"] = proxy_config
+                logger.info("Browser proxy enabled: server=%s", proxy_config["server"])
+            self._browser = self._pw.chromium.launch(**launch_kwargs)
             self._context = self._browser.new_context(
                 viewport=VIEWPORT,
                 locale=LOCALE,
@@ -312,8 +364,14 @@ class SheerIDBrowser:
         def remember(request) -> None:
             try:
                 if request.url.split("?")[0] == target:
+                    # all_headers() adds the cookie Chromium put on the wire;
+                    # headers alone never lists it, so it would look missing.
+                    try:
+                        headers = request.all_headers()
+                    except Exception:
+                        headers = request.headers
                     sent.clear()
-                    sent.update(request.headers)
+                    sent.update(headers)
             except Exception:
                 return
 

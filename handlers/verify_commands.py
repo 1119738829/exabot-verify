@@ -184,20 +184,19 @@ def _step_failure_message(result: dict) -> str:
     if details.get("system_error_message"):
         lines.append(f"Details: {details['system_error_message']}")
     if "fraudRulesReject" in (details.get("error_ids") or []):
-        # SheerID's own risk rules refused the submission. No message about a
-        # closed link helps here: the advice is different (wait, then a new link).
+        # SheerID's own risk rules refused the submission. SheerID distrusted
+        # the server IP and the one-time inbox, not the link. Give one short
+        # answer: what happened, and the one change that helps.
         lines += [
             "",
-            "SheerID blocked this attempt with its fraud-prevention rules. "
-            "This attempt cannot continue, even though the link may still be open.",
+            "SheerID blocked this attempt with its fraud-prevention rules "
+            "(fraudRulesReject). The link can still be open, but this attempt "
+            "cannot continue. Do not send this link again.",
             "",
-            "What to do:",
-            "  • Do not click the link from the SheerID email; copy and paste it.",
-            "  • If you already clicked it, press 'Resend email' and use the new one.",
-            "  • Use an inbox you can open (not a disposable/temporary one).",
-            "  • If you run many requests from a server, set SHEERID_PROXY to a residential proxy.",
-            "  • الرابط مات. افتح رابط عرض جديدًا وأرسله.",
-            "  • Do not send the same link again.",
+            "To make the next attempt pass: set SHEERID_PROXY to a residential "
+            "proxy, wait 1-2 hours, then open the offer page again for a new link.",
+            "",
+            "الرابط مات. افتح رابط عرض جديدًا وأرسله.",
         ]
     elif current == "error" or "invalidStep" in (details.get("error_ids") or []):
         if str(step).startswith("Email loop"):

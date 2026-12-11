@@ -176,7 +176,7 @@ class BaseSheerIDVerifier:
             f"{self.base_url}/verify/{self.program_id}/?verificationId={self.verification_id}"
         )
         browser = sheerid_browser.open_ctx(
-            self.verification_id, url, headless=headless
+            self.verification_id, url, headless=headless, proxy=self.proxy
         )
         browser.open()
         identity = browser.read_identity()

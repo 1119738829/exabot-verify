@@ -77,5 +77,33 @@ class BrowserHeaderTests(unittest.TestCase):
             browser.close()
 
 
+class BrowserProxyTests(unittest.TestCase):
+    """The browser must use the same exit IP as the HTTP client."""
+
+    def test_empty_proxy_means_direct(self):
+        self.assertIsNone(sheerid_browser.playwright_proxy(""))
+        self.assertIsNone(sheerid_browser.playwright_proxy("   "))
+
+    def test_proxy_with_credentials_is_split(self):
+        config = sheerid_browser.playwright_proxy("http://bob:s3cret@1.2.3.4:8000")
+
+        self.assertEqual(config["server"], "http://1.2.3.4:8000")
+        self.assertEqual(config["username"], "bob")
+        self.assertEqual(config["password"], "s3cret")
+
+    def test_proxy_without_credentials_is_kept(self):
+        config = sheerid_browser.playwright_proxy("socks5://1.2.3.4:1080")
+
+        self.assertEqual(config, {"server": "socks5://1.2.3.4:1080"})
+
+    def test_open_ctx_hands_the_proxy_to_the_session(self):
+        browser = sheerid_browser.open_ctx(
+            "abc", "https://services.sheerid.com/verify/?verificationId=abc",
+            proxy="http://1.2.3.4:8000",
+        )
+
+        self.assertEqual(browser.proxy, "http://1.2.3.4:8000")
+
+
 if __name__ == "__main__":
     unittest.main()
