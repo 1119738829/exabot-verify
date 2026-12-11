@@ -4,6 +4,8 @@ from datetime import datetime
 from io import BytesIO
 import base64
 
+from utils.playwright_sync import run_blocking
+
 
 def generate_psu_id():
     """Generate a random 9-digit PSU ID."""
@@ -331,23 +333,25 @@ def generate_image(first_name, last_name, school_id='2565'):
     """Render Penn State LionPATH HTML to PNG bytes using Playwright."""
     try:
         from playwright.sync_api import sync_playwright
+    except ImportError:
+        raise Exception("Playwright is required: pip install playwright && playwright install chromium")
 
+    def render():
         html_content = generate_html(first_name, last_name, school_id)
-
         with sync_playwright() as p:
             browser = p.chromium.launch(headless=True)
             try:
                 page = browser.new_page(viewport={'width': 1200, 'height': 900})
                 page.set_content(html_content, wait_until='load')
                 page.wait_for_timeout(500)
-                screenshot_bytes = page.screenshot(type='png', full_page=True)
+                return page.screenshot(type='png', full_page=True)
             finally:
                 browser.close()
 
-        return screenshot_bytes
-
-    except ImportError:
-        raise Exception("Playwright is required: pip install playwright && playwright install chromium")
+    try:
+        # The bot runs inside an asyncio loop; the sync API needs its own
+        # thread there. Without a loop, it runs in place.
+        return run_blocking(render)
     except Exception as e:
         raise Exception(f"Failed to generate image: {str(e)}")
 
