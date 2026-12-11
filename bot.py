@@ -1,6 +1,7 @@
 """Telegram Bot Entry Point"""
 import asyncio
 import logging
+import random
 import re
 import os
 import signal
@@ -83,17 +84,29 @@ class _TokenMaskingFilter(logging.Filter):
 
     def filter(self, record):
         try:
-            if isinstance(record.msg, str):
-                record.msg = self._mask(record.msg)
-            if isinstance(record.args, tuple):
-                record.args = tuple(
-                    self._mask(a) if isinstance(a, str) else a for a in record.args
-                )
-            elif isinstance(record.args, dict):
-                record.args = {
-                    k: (self._mask(v) if isinstance(v, str) else v)
-                    for k, v in record.args.items()
-                }
+            # Render the full message first, so non-string args (e.g. httpx URL
+            # objects) are masked too, then drop the args to avoid re-formatting.
+            try:
+                rendered = record.getMessage()
+            except Exception:
+                rendered = str(record.msg)
+            masked = self._mask(rendered)
+            if masked != rendered:
+                record.msg = masked
+                record.args = ()
+            else:
+                if isinstance(record.msg, str):
+                    record.msg = self._mask(record.msg)
+                if isinstance(record.args, tuple):
+                    record.args = tuple(
+                        self._mask(a) if isinstance(a, str) else a
+                        for a in record.args
+                    )
+                elif isinstance(record.args, dict):
+                    record.args = {
+                        k: (self._mask(v) if isinstance(v, str) else v)
+                        for k, v in record.args.items()
+                    }
         except Exception:
             pass
         return True
@@ -361,6 +374,15 @@ async def _async_main() -> None:
         await application.initialize()
         await application.start()
         await application.updater.start_polling(drop_pending_updates=True)
+        _phrases = [
+            "The only way to do great work is to love what you do.",
+            "In the middle of difficulty lies opportunity.",
+            "It does not matter how slowly you go as long as you do not stop.",
+            "The best time to plant a tree was 20 years ago. The second best time is now.",
+            "Act as if what you do makes a difference. It does.",
+        ]
+        logger.info("Welcome! ExaBot-verify server is starting up.")
+        logger.info("Thought of the day: %s", random.choice(_phrases))
         logger.info("Bot is running. Waiting for stop signal...")
         await stop_event.wait()
         await application.updater.stop()

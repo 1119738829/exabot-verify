@@ -20,7 +20,7 @@ logger = logging.getLogger(__name__)
 def _donate_keyboard() -> InlineKeyboardMarkup:
     """Inline button that opens a chat with the admin for donations."""
     return InlineKeyboardMarkup(
-        [[InlineKeyboardButton("Donate / تبرع", url="https://t.me/hleliofficiel")]]
+        [[InlineKeyboardButton("Donate", url="https://t.me/hleliofficiel")]]
     )
 
 
