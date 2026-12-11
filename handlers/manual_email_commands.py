@@ -516,6 +516,11 @@ async def _run(
             verifier = OneVerifier(verification_id)
         running["verifier"] = verifier
         try:
+            # One real Chromium context for this verificationId. The two
+            # browser-checked steps go out from inside this page.
+            opener = getattr(verifier, "open_browser", None)
+            if opener is not None:
+                opener()
             problem = verifier.check_problem(allow_email_loop=True)
             if problem:
                 raise RuntimeError(problem)

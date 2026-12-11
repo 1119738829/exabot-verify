@@ -27,15 +27,6 @@ class ParseVerificationIdTests(unittest.TestCase):
         )
 
 
-class DeviceFingerprintTests(unittest.TestCase):
-    def test_fingerprint_is_32_hex_chars(self):
-        fp = BaseSheerIDVerifier._generate_device_fingerprint()
-        self.assertRegex(fp, r"^[0-9a-f]{32}$")
-
-    def test_fingerprints_are_unique(self):
-        fps = {BaseSheerIDVerifier._generate_device_fingerprint() for _ in range(20)}
-        self.assertGreater(len(fps), 1)
-
 
 class ExtractRewardCodeTests(unittest.TestCase):
     def test_reads_top_level_reward_code(self):

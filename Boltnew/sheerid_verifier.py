@@ -161,7 +161,6 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                     "idExtended": school["idExtended"],
                     "name": school["name"],
                 },
-                "deviceFingerprintHash": self.device_fingerprint,
                 "externalUserId": self.external_user_id,
                 "locale": "en-US",
                 "metadata": self._prepare_captcha(

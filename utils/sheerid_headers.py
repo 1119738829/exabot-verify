@@ -78,7 +78,6 @@ class BrowserProfile:
     accept_language: str
     sec_ch_ua: str
     sec_ch_ua_platform: str
-    device_fingerprint_hash: str
     nonce: str = ""
     trace_id: str = ""
 
@@ -107,7 +106,7 @@ def _newrelic_headers(profile: Optional[BrowserProfile] = None) -> Dict[str, str
         trace_id = profile.trace_id
     elif profile is not None:
         trace_id = hashlib.sha256(
-            profile.device_fingerprint_hash.encode() + b"trace"
+            (profile.user_agent + profile.nonce).encode() + b"trace"
         ).hexdigest()[:32]
     else:
         trace_id = hashlib.sha256(b"freebuff" + b"trace").hexdigest()[:32]

@@ -113,7 +113,8 @@ class BaseSheerIDVerifier:
             self._display_url = (
                 f"{base_url}/verify/{program_id}/?verificationId={verification_id}"
             )
-        self.device_fingerprint = ""
+        self._browser = None
+        self._browser_ua = ""
         self.captcha_token: Optional[str] = None
         self.captcha_solver = captcha_solver
         self._closed = False
@@ -148,13 +149,58 @@ class BaseSheerIDVerifier:
         # The address the loop's code was sent to, when SheerID reports it.
         self.email_loop_address = ""
         self._attempt_verification_id = None
-        self._attempt_start_fingerprint = ""
+        self._attempt_start_ua = ""
         self._expected_step = None
         self._state_check_consumed = False
         self._checked_step = None
         # Start the first attempt automatically so _send_request never raises
         # "No open attempt" when a caller forgets to call _new_attempt.
         self._new_attempt()
+
+    def open_browser(self, headless: bool = True) -> bool:
+        """Open the real Chromium context for this verificationId, once.
+
+        The page goes to the offer URL. Its User-Agent and cookies are used by
+        the browser submit steps. Returns False when Chromium is unavailable;
+        the caller then keeps the HTTP path.
+        """
+        if self._browser is not None:
+            return True
+        from . import sheerid_browser
+
+        url = self._display_url or (
+            f"{self.base_url}/verify/{self.program_id}/?verificationId={self.verification_id}"
+        )
+        try:
+            browser = sheerid_browser.open_ctx(
+                self.verification_id, url, headless=headless
+            )
+            browser.open()
+        except Exception as exc:
+            logger.warning("Browser unavailable; continuing with HTTP: %s", exc)
+            return False
+        self._browser = browser
+        self._browser_ua = browser.user_agent or ""
+        logger.info(
+            "Browser identity adopted: verificationId=%s ua=%s cookies=%d",
+            self.verification_id,
+            self._browser_ua,
+            len(browser.cookies),
+        )
+        # Adopt the browser User-Agent without rebuilding the attempt, so the
+        # log shows no second attempt between link acceptance and the step.
+        if self.profile is not None and self._browser_ua:
+            import dataclasses
+
+            self.profile = dataclasses.replace(
+                self.profile, user_agent=self._browser_ua
+            )
+            self._attempt_start_ua = self._browser_ua
+        return True
+
+    def open_ctx(self, headless: bool = True) -> bool:
+        """Alias for open_browser (the per-verification browser context)."""
+        return self.open_browser(headless=headless)
 
     def _new_attempt(
         self, caller: Optional[str] = None, force: bool = False
@@ -184,8 +230,7 @@ class BaseSheerIDVerifier:
             and getattr(self, "_attempt_verification_id", None) == self.verification_id
         ):
             logger.info(
-                "reusing identity: fingerprint=%s ua=%s verificationId=%s",
-                self.profile.device_fingerprint_hash,
+                "reusing identity: ua=%s verificationId=%s",
                 self.profile.user_agent,
                 self.verification_id,
             )
@@ -215,25 +260,22 @@ class BaseSheerIDVerifier:
         self._closed = False
         import secrets
 
-        # Build the identity bundle from one consistent family.
+        # Build the rest of the identity. The User-Agent comes from the real
+        # browser when one is open; the browser also supplies its cookies.
         family = random.choice(sheerid_headers.CONSISTENT_FAMILIES)
-        user_agent, platform, sec_ch_ua = family
+        default_ua, platform, sec_ch_ua = family
+        user_agent = self._browser_ua or default_ua
         accept_language = random.choice(sheerid_headers.LANGUAGES)
-        base = f"{user_agent}|{accept_language}|{sec_ch_ua}|{platform}"
         nonce = secrets.token_hex(16)
-        seed = f"{base}|{nonce}"
-        device_fingerprint_hash = hashlib.sha256(seed.encode()).hexdigest()[:32]
         trace_id = hashlib.sha256(nonce.encode() + b"trace").hexdigest()[:32]
         self.profile = BrowserProfile(
             user_agent=user_agent,
             accept_language=accept_language,
             sec_ch_ua=sec_ch_ua,
             sec_ch_ua_platform=platform,
-            device_fingerprint_hash=device_fingerprint_hash,
             nonce=nonce,
             trace_id=trace_id,
         )
-        self.device_fingerprint = device_fingerprint_hash
         self.attempt_no = getattr(self, "attempt_no", 0) + 1
         logger.info(
             "_new_attempt called from %s: verificationId=%s proxy=%s",
@@ -244,10 +286,9 @@ class BaseSheerIDVerifier:
         if self._display_url is None:
             self._display_url = self.base_url
         logger.info(
-            "Attempt %d started: fingerprint=%s ua=%s platform=%s language=%s "
+            "Attempt %d started: ua=%s platform=%s language=%s "
             "proxy=%s verificationId=%s nonce=%s",
             self.attempt_no,
-            device_fingerprint_hash,
             user_agent,
             platform,
             accept_language,
@@ -255,9 +296,9 @@ class BaseSheerIDVerifier:
             self.verification_id,
             nonce,
         )
-        logger.info("Attempt identity hash: %s", device_fingerprint_hash)
+        logger.info("Attempt identity User-Agent: %s", user_agent)
         self._attempt_verification_id = self.verification_id
-        self._attempt_start_fingerprint = device_fingerprint_hash
+        self._attempt_start_ua = user_agent
 
     @staticmethod
     def _self_check(*args, **kwargs) -> None:
@@ -269,7 +310,6 @@ class BaseSheerIDVerifier:
             accept_language="en-US,en;q=0.9",
             sec_ch_ua=sheerid_headers.CONSISTENT_FAMILIES[0][2],
             sec_ch_ua_platform=sheerid_headers.CONSISTENT_FAMILIES[0][1],
-            device_fingerprint_hash=hashlib.sha256(b"self-check").hexdigest()[:32],
             nonce="self-check",
             trace_id=hashlib.sha256(b"self-check" + b"trace").hexdigest()[:32],
         )
@@ -1302,6 +1342,12 @@ class BaseSheerIDVerifier:
                     self._http_client.close()
             except Exception:
                 pass
+            try:
+                if getattr(self, "_browser", None) is not None:
+                    self._browser.close()
+                    self._browser = None
+            except Exception:
+                pass
             self._closed = True
 
     def __enter__(self):
@@ -1355,10 +1401,9 @@ class BaseSheerIDVerifier:
     def _network_retry(self) -> None:
         """Retry after a network error: change the proxy only, keep identity.
 
-        The browser profile (nonce, fingerprint, user-agent, verificationId)
-        is deliberately left untouched. Only the proxy and the HTTP client are
-        rebuilt, so a transient network failure never resets the identity that
-        SheerID already saw.
+        The browser profile (nonce, User-Agent, verificationId) is deliberately
+        left untouched. Only the proxy and the HTTP client are rebuilt, so a
+        transient network failure never resets the identity SheerID already saw.
         """
         changed = False
         if self._proxy_pool_enabled and not self._fixed_proxy:
@@ -1384,21 +1429,6 @@ class BaseSheerIDVerifier:
             "SheerID switched to another proxy after a network error (%s)",
             self._mask_proxy(self.proxy),
         )
-
-    @staticmethod
-    def _generate_device_fingerprint(nonce=None) -> str:
-        """Generate a 32-char hex device fingerprint.
-
-        Without ``nonce`` the result is random (legacy behaviour). With a
-        ``nonce`` it is deterministic, so the same nonce always yields the
-        same fingerprint.
-        """
-        if nonce is None:
-            chars = "0123456789abcdef"
-            return "".join(random.choice(chars) for _ in range(32))
-        import hashlib
-
-        return hashlib.sha256(str(nonce).encode()).hexdigest()[:32]
 
     @staticmethod
     def parse_verification_id(url: str) -> Optional[str]:
@@ -1545,16 +1575,32 @@ class BaseSheerIDVerifier:
         if getattr(self, "profile", None) is None:
             raise RuntimeError("No open attempt: call _new_attempt first")
         if "emailLoop" in url:
-            if getattr(self, "_attempt_start_fingerprint", None) and (
-                self.profile.device_fingerprint_hash
-                != self._attempt_start_fingerprint
-            ):
+            start_ua = getattr(self, "_attempt_start_ua", "")
+            if start_ua and self.profile.user_agent != start_ua:
                 logger.error(
-                    "ERROR: identity fingerprint changed between attempt start "
+                    "ERROR: identity User-Agent changed between attempt start "
                     "(%s) and emailLoop (%s)",
-                    self._attempt_start_fingerprint,
-                    self.profile.device_fingerprint_hash,
+                    start_ua,
+                    self.profile.user_agent,
                 )
+        # The two browser-checked steps go out from inside the open page, so
+        # the browser supplies its own cookies and request headers.
+        if (
+            method.upper() == "POST"
+            and self._browser is not None
+            and ("collectStudentPersonalInfo" in url or "emailLoop" in url)
+        ):
+            if "collectStudentPersonalInfo" in url and self.captcha_token:
+                self._browser.inject_captcha_token(self.captcha_token)
+            before = time.perf_counter()
+            data, status = self._browser.post_json(url, body)
+            logger.info(
+                "Browser step %s took %.1fs (HTTP %s)",
+                url.rsplit("/", 1)[-1],
+                time.perf_counter() - before,
+                status,
+            )
+            return data, status
         extra = {"Content-Type": "application/json"}
         if getattr(self, "_display_url", None):
             extra["referer"] = self._display_url
@@ -1566,11 +1612,10 @@ class BaseSheerIDVerifier:
                 else "emailLoop"
             )
             logger.info(
-                "Attempt %d start %s: fingerprint=%s user-agent=%s "
+                "Attempt %d start %s: user-agent=%s "
                 "sec-ch-ua=%s sec-ch-ua-platform=%s verificationId=%s",
                 self.attempt_no,
                 _step,
-                self.profile.device_fingerprint_hash,
                 self.profile.user_agent,
                 self.profile.sec_ch_ua,
                 self.profile.sec_ch_ua_platform,
@@ -1627,7 +1672,6 @@ class BaseSheerIDVerifier:
                 if attempt == 1 and use_network_retry:
                     # Network failure: keep the whole identity, rotate only the
                     # proxy and rebuild the client with it.
-                    before_fp = self.profile.device_fingerprint_hash
                     before_ua = self.profile.user_agent
                     before_vid = self.verification_id
                     before_request = url.rsplit("/", 1)[-1]
@@ -1637,19 +1681,18 @@ class BaseSheerIDVerifier:
                         extra["referer"] = self._display_url
                     headers = sheerid_headers.build_headers(self.profile, extra)
                     logger.info(
-                        "keeping identity: fingerprint=%s ua=%s verificationId=%s",
-                        self.profile.device_fingerprint_hash,
+                        "keeping identity: ua=%s verificationId=%s",
                         self.profile.user_agent,
                         self.verification_id,
                     )
                     logger.info(
                         "Retry in _send_request: request=%s reason=%s "
-                        "fingerprint_before=%s fingerprint_after=%s "
+                        "ua_before=%s ua_after=%s "
                         "verificationId_before=%s verificationId_after=%s",
                         before_request,
                         e,
-                        before_fp,
-                        self.profile.device_fingerprint_hash,
+                        before_ua,
+                        self.profile.user_agent,
                         before_vid,
                         self.verification_id,
                     )
