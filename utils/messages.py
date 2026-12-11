@@ -1,5 +1,13 @@
 """Message Templates"""
+import random
+from typing import Sequence
+
 from config import CHANNEL_URL, HELP_NOTION_URL, INVITE_REWARD, REGISTER_REWARD, VERIFY_COST, CHECKIN_REWARD
+
+
+def pick(options: Sequence[str]) -> str:
+    """Return one of several wordings, so repeated states do not repeat."""
+    return random.choice(tuple(options))
 
 
 def get_welcome_message(full_name: str, invited_by: bool = False) -> str:

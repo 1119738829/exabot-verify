@@ -17,7 +17,9 @@ from telegram.ext import ContextTypes
 
 from database_mysql import Database
 from handlers.verify_commands import (
+    RULE,
     _history_status,
+    _keep_typing,
     _safe_edit_text,
     _short_reason,
     _status_editor,
@@ -32,6 +34,16 @@ from utils.verification_progress import run_with_progress
 
 logger = logging.getLogger(__name__)
 
+
+
+async def _delete_message(message) -> None:
+    """Remove a question the bot no longer needs, so the chat stays clean."""
+    if message is None:
+        return
+    try:
+        await message.delete()
+    except Exception:
+        pass
 
 
 def _env_int(name: str, default: int) -> int:
@@ -61,22 +73,25 @@ PLAIN_CODE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 _sessions: Dict[int, dict] = {}
 
 ASK_DETAILS = (
-    "✅ Link accepted. Nothing was charged yet.\n\n"
-    "The name for the student card is: {first_name} {last_name}\n"
-    "You can make the email address for this name and send it to the bot.\n\n"
-    "Send the email address:\n"
-    "alina.trak@campus.agp.edu.pl\n\n"
-    "Or send only the part after the @, and the bot builds the rest:\n"
-    "@soma.edu.pl  →  {local}@soma.edu.pl\n\n"
-    "If you want a different name, send your own name first:\n"
-    "Your Name | your.address@school.edu.pl\n\n"
-    "If you have no inbox to open, send the word auto: the bot makes its own "
-    "temporary inbox and reads SheerID's code itself.\n\n"
-"⚠️ The address must be an inbox YOU can open right now.\n"
-    "SheerID sends its code there. If the address is a name you invented on a "
-    "school domain, the code goes to a stranger and you never see it.\n"
-    "Do not send an address that belongs to someone else.\n\n"
-    f"Cost: {COST} credit(s), taken when you send the address."
+    "✅ Link accepted — nothing charged yet.\n"
+    f"{RULE}\n"
+    "🪪 Student card name: {first_name} {last_name}\n"
+    f"💳 Cost: {COST} credit(s), taken when you send the address.\n"
+    f"{RULE}\n"
+    "📮 Send one of these:\n"
+    "• an address you can open now\n"
+    "   alina.trak@campus.agp.edu.pl\n"
+    "• only the part after @ — the bot builds the rest\n"
+    "   @soma.edu.pl → {local}@soma.edu.pl\n"
+    "• your own name and address\n"
+    "   Your Name | your.address@school.edu.pl\n"
+    "• the word auto — the bot opens its own temporary inbox\n"
+    "   and reads SheerID's code itself\n"
+    f"{RULE}\n"
+    "⚠️ The inbox must be one YOU can open now.\n"
+    "SheerID sends the code there. A name you invented on a school domain "
+    "belongs to a stranger, and you never see the code.\n"
+    "Never use an address that belongs to someone else."
 )
 
 ASK_DETAILS_AGAIN = (
@@ -87,16 +102,17 @@ ASK_DETAILS_AGAIN = (
 )
 
 ASK_CODE = (
-    "📧 SheerID sent its email to {email}\n\n"
-    "Open that inbox and send the bot the link from the SheerID email.\n"
-    "Do not click or open that link yourself: copy it and paste it here.\n"
-    "If you already clicked it, press 'Resend email' on the SheerID page and "
-    "send the new link.\n"
-    "If the mail shows a code instead, send the code alone.\n"
-    "Paste the whole email text if the link is broken.\n\n"
-    "If the mail is not there: open the SheerID link in a browser and press "
-    "'Resend email'. Also check the Spam folder.\n\n"
-    "The bot waits up to {minutes} minutes."
+    "📧 SheerID sent its code to {email}\n"
+    f"{RULE}\n"
+    "1️⃣ Open that inbox.\n"
+    "2️⃣ Copy the link from the SheerID email — do not click it.\n"
+    "3️⃣ Paste it here.\n"
+    f"{RULE}\n"
+    "• Only a code in the mail? Send the code alone.\n"
+    "• The link is broken? Paste the whole email text.\n"
+    "• Nothing arrived? Press 'Resend email' on the SheerID page,\n"
+    "   then check the Spam folder.\n"
+    "⏳ The bot waits up to {minutes} minutes."
 )
 
 ASK_CODE_AGAIN = (
@@ -311,7 +327,11 @@ async def verify7_command(
     reply = ASK_DETAILS.format(
         first_name=name["first_name"], last_name=name["last_name"], local=local
     )
-    await update.message.reply_text(f"Verification ID: {verification_id}\n\n" + reply)
+    question = await update.message.reply_text(
+        f"🔗 ID: {verification_id}\n\n" + reply
+    )
+    # Kept so the question can be removed once the answer arrives.
+    _sessions[user_id]["details_message"] = question
 
 
 async def manual_email_reply(
@@ -345,6 +365,7 @@ async def manual_email_reply(
         return
 
     if session["awaiting"] == "code":
+        await _delete_message(session.pop("code_question_message", None))
         token = _code_from_text(text)
         if not token:
             await update.message.reply_text(
@@ -389,6 +410,7 @@ async def manual_email_reply(
             picked = NameGenerator.generate()
             first_name, last_name = picked["first_name"], picked["last_name"]
         _sessions.pop(user_id, None)
+        await _delete_message(session.pop("details_message", None))
         asyncio.create_task(
             _run(
                 update,
@@ -413,6 +435,8 @@ async def manual_email_reply(
         return
 
     _sessions.pop(user_id, None)
+    # The details question is spent: remove it before the run starts.
+    await _delete_message(session.pop("details_message", None))
     asyncio.create_task(_run(update, context, db, session, details))
 
 
@@ -436,11 +460,12 @@ async def _run(
     service_name = f"{SERVICE_NAME} — {shown_email}"
     status = await context.bot.send_message(
         chat_id,
-        f"🔄 {service_name}\n"
-        f"Verification ID: {verification_id}\n"
-        f"Email: {shown_email}\n"
-        f"Cost: {COST} credit(s)\n\n"
-        "Starting...",
+        f"◐ {service_name}\n"
+        f"{RULE}\n"
+        f"🔗 ID: {verification_id}\n"
+        f"📮 Email: {shown_email}\n"
+        f"💳 Cost: {COST} credit(s)\n"
+        f"⚙️ Starting…",
     )
 
     # The code reply edits this message, so the user sees one screen per run.
@@ -481,7 +506,7 @@ async def _run(
             loop,
         )
         try:
-            pending.result(timeout=30)
+            session["code_question_message"] = pending.result(timeout=30)
         except Exception as exc:
             # The user never saw the question, so waiting for the code would
             # only delay the refund.
@@ -594,7 +619,9 @@ async def _run(
 
     try:
         result = await run_with_progress(
-            work, _status_editor(status, service_name, verification_id)
+            work,
+            _status_editor(status, service_name, verification_id),
+            keep_typing=lambda: _keep_typing(status),
         )
 
         db.add_verification(
@@ -618,9 +645,10 @@ async def _run(
                 await _safe_edit_text(
                     status,
                     f"❌ {SERVICE_NAME}: verification failed\n"
-                    f"Verification ID: {verification_id}\n"
-                    f"Reason: {_short_reason(result.get('message', 'Unknown error'))}\n\n"
-                    f"Refunded {COST} credit(s); this does not refund any solver fee.",
+                    f"{RULE}\n"
+                    f"🔗 ID: {verification_id}\n"
+                    f"🔍 Reason: {_short_reason(result.get('message', 'Unknown error'))}\n"
+                    f"💳 Refunded {COST} credit(s) — solver fees are not refunded.",
                 )
     except Exception as exc:
         logger.error("%s verification error: %s", SERVICE_NAME, exc)
@@ -629,8 +657,9 @@ async def _run(
             charged["value"] = False
         await _safe_edit_text(
             status,
-            f"❌ {SERVICE_NAME}: verification stopped before it finished\n"
-            f"Verification ID: {verification_id}\n"
-            f"Reason: {_short_reason(exc)}\n\n"
-            f"Refunded {COST} credit(s); this does not refund any solver fee.",
+            f"❌ {SERVICE_NAME}: stopped before it finished\n"
+            f"{RULE}\n"
+            f"🔗 ID: {verification_id}\n"
+            f"🔍 Reason: {_short_reason(exc)}\n"
+            f"💳 Refunded {COST} credit(s) — solver fees are not refunded.",
         )

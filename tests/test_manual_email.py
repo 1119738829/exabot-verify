@@ -452,7 +452,7 @@ class RunTests(unittest.TestCase):
         self.assertEqual(db.balance, 8)
         self.assertIn("a@b.edu.pl", context.bot.sent[0])
         self.assertIn("a@b.edu.pl", context.bot.sent[1])
-        self.assertIn("SheerID sent its email", context.bot.sent[1])
+        self.assertIn("SheerID sent its code", context.bot.sent[1])
 
     def test_an_old_link_says_where_its_code_went(self):
         """A link already at the email step keeps its earlier address."""

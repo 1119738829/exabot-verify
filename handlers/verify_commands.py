@@ -1,5 +1,6 @@
 """Verification Command Handlers"""
 import asyncio
+import itertools
 import logging
 import os
 import time
@@ -7,6 +8,7 @@ from typing import Callable, Optional
 
 import httpx
 from telegram import Update
+from telegram.constants import ChatAction
 from telegram.error import RetryAfter, TelegramError
 from telegram.ext import ContextTypes
 
@@ -21,7 +23,11 @@ from utils import platforms
 from utils.verification_progress import run_with_progress
 from utils.checks import reject_group_command
 from utils.sheerid_base import BaseSheerIDVerifier
-from utils.messages import get_insufficient_balance_message, get_verify_usage_message
+from utils.messages import (
+    get_insufficient_balance_message,
+    get_verify_usage_message,
+    pick,
+)
 from youtube.sheerid_verifier import SheerIDVerifier as YouTubeVerifier
 
 try:
@@ -53,18 +59,34 @@ async def _safe_edit_text(
             return
 
 
+# One frame per edit: the card moves, so the user sees the bot is alive.
+_SPINNER = itertools.cycle(("◐", "◓", "◑", "◒"))
+RULE = "━━━━━━━━━━━━━━"
+
+
+async def _keep_typing(message) -> None:
+    """Show the typing mark in the chat, so a slow step never looks stuck."""
+    bot = getattr(message, "get_bot", None)
+    if bot is None:
+        return
+    await bot().send_chat_action(
+        chat_id=message.chat_id, action=ChatAction.TYPING
+    )
+
+
 def _status_editor(message, service_name: str, verification_id: str):
-    """Edit one status message in place: service, verification ID, live step."""
+    """Edit one status message in place: a live card with ID, step and time."""
     started = time.monotonic()
 
     async def edit(stage: str) -> None:
         elapsed = int(time.monotonic() - started)
         await _safe_edit_text(
             message,
-            f"🔄 {service_name}\n"
-            f"Verification ID: {verification_id}\n"
-            f"Step: {stage}\n"
-            f"Elapsed: {elapsed}s",
+            f"{next(_SPINNER)} {service_name}\n"
+            f"{RULE}\n"
+            f"🔗 ID: {verification_id}\n"
+            f"⏱ Elapsed: {elapsed}s\n"
+            f"⚙️ Step: {stage}",
         )
 
     return edit
@@ -93,6 +115,7 @@ async def _verify_with_progress(
     return await run_with_progress(
         lambda: verifier.verify(captcha_token=captcha_token),
         _status_editor(message, service_name, verification_id or "unknown"),
+        keep_typing=lambda: _keep_typing(message),
     )
 
 
@@ -104,9 +127,19 @@ def _history_status(result: dict) -> str:
 
 def _submission_message(result: dict, service: str) -> str:
     if result.get("pending", True):
-        message = f"{service}: document submitted. Awaiting SheerID review; eligibility is not confirmed."
+        message = (
+            f"📨 {service}\n"
+            f"{RULE}\n"
+            "✅ Document submitted. SheerID will review it.\n"
+            "⏳ Eligibility is not confirmed yet."
+        )
     else:
-        message = f"✅ {service}: SheerID approved the verification."
+        message = (
+            f"🎉 {service}\n"
+            f"{RULE}\n"
+            "✅ SheerID approved this verification."
+            "\nتم التحقق بنجاح."
+        )
     if result.get("session_replaced"):
         message += (
             "\n\nNote: the link was no longer usable "
@@ -167,21 +200,39 @@ def _step_failure_message(result: dict) -> str:
         # The link is closed and SheerID will not let the bot start a new
         # verification, so the raw status and errorIds add nothing.
         return (
-            "❌ This SheerID link is closed\n"
-            f"{_short_reason(result.get('message') or '')}\n\n"
-            "No automatic retry was made.\n\n"
-            f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee."
+            "🔒 This SheerID link is closed\n"
+            f"{RULE}\n"
+            f"{_short_reason(result.get('message') or '')}\n"
+            "🔁 No automatic retry was made.\n"
+            f"💳 Refunded {VERIFY_COST} bot credit(s) — solver fees are not refunded."
         )
     if "fraudRulesReject" in (details.get("error_ids") or []):
         # SheerID's risk rules refused the submission, so the link is dead and
-        # no status code or error list changes that. One short answer only.
-        return (
-            "❌ SheerID blocked this attempt\n"
-            "Its fraud rules refused the submission (fraudRulesReject).\n"
-            "This link cannot continue. Do not send it again.\n\n"
-            "Open the offer page again for a new link, then send it.\n"
-            "الرابط مات. افتح رابط عرض جديدًا وأرسله.\n\n"
-            f"Refunded {VERIFY_COST} bot credit(s)."
+        # no status code or error list changes that. One short card only, with
+        # several wordings so a second run does not show the same text.
+        return "\n".join(
+            [
+                pick(
+                    (
+                        "🚫 SheerID refused this attempt",
+                        "🛑 SheerID stopped this run",
+                        "⛔ This run was blocked by SheerID",
+                    )
+                ),
+                RULE,
+                "🔒 Cause: its fraud rules refused the submission (fraudRulesReject).",
+                "🧾 This link is finished. Do not send it again.",
+                f"💳 Refunded {VERIFY_COST} bot credit(s).",
+                "",
+                pick(
+                    (
+                        "▶️ Open the offer page again, copy the new link, and send it here.",
+                        "▶️ Start a fresh offer, then send its new link here.",
+                        "▶️ Get a new link from the offer page and send it here.",
+                    )
+                ),
+                "🇸🇦 الرابط مات. افتح رابط عرض جديدًا وأرسله.",
+            ]
         )
     status = details.get("http_status")
     current = details.get("current_step") or "unknown"
@@ -210,9 +261,8 @@ def _step_failure_message(result: dict) -> str:
             ]
     lines += [
         "",
-        "No automatic retry was made.",
-        "",
-        f"Refunded {VERIFY_COST} bot credit(s); this does not refund any solver fee.",
+        "🔁 No automatic retry was made.",
+        f"💳 Refunded {VERIFY_COST} bot credit(s) — solver fees are not refunded.",
     ]
     return "\n".join(lines)
 
