@@ -58,18 +58,20 @@ def generate_teacher_png(first_name: str, last_name: str) -> bytes:
 
     html = _render_template(first_name, last_name)
 
-    with sync_playwright() as p:
-        browser = p.chromium.launch(headless=True)
-        try:
-            page = browser.new_page(viewport={"width": 1200, "height": 1000})
-            page.set_content(html, wait_until="load")
-            page.wait_for_timeout(500)
-            card = page.locator(".browser-mockup")
-            png_bytes = card.screenshot(type="png")
-        finally:
-            browser.close()
+    def render():
+        with sync_playwright() as p:
+            browser = p.chromium.launch(headless=True)
+            try:
+                page = browser.new_page(viewport={"width": 1200, "height": 1000})
+                page.set_content(html, wait_until="load")
+                page.wait_for_timeout(500)
+                card = page.locator(".browser-mockup")
+                return card.screenshot(type="png")
+            finally:
+                browser.close()
 
-    return png_bytes
+    from utils.playwright_sync import run_blocking
+    return run_blocking(render)
 
 
 # Backward-compatible alias: defaults to PDF
