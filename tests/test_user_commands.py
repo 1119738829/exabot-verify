@@ -14,8 +14,9 @@ class FakeMessage:
     def __init__(self):
         self.replies = []
 
-    async def reply_text(self, text, parse_mode=None):
+    async def reply_text(self, text, parse_mode=None, reply_markup=None):
         self.replies.append(text)
+        self.last_reply_markup = reply_markup
         return self
 
 

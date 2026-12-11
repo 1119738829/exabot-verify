@@ -260,7 +260,7 @@ def _step_failure_message(result: dict) -> str:
                 pick(
                     (
                         "▶️ Open the offer page again, copy the new link, and send it here.",
-                        "▶️ Start a fresh offer, then send its new link here.",
+                        "▶️ Start a fresh offer from the offer page, then send its new link here.",
                         "▶️ Get a new link from the offer page and send it here.",
                     )
                 ),

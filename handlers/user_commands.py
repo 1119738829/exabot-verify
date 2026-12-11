@@ -2,7 +2,7 @@
 import logging
 from typing import Optional
 
-from telegram import Update
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from config import ADMIN_USER_ID, CHECKIN_REWARD, INVITE_REWARD
@@ -15,6 +15,13 @@ from utils.messages import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _donate_keyboard() -> InlineKeyboardMarkup:
+    """Inline button that opens a chat with the admin for donations."""
+    return InlineKeyboardMarkup(
+        [[InlineKeyboardButton("Donate / تبرع", url="https://t.me/hleliofficiel")]]
+    )
 
 
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
@@ -35,7 +42,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
         await update.message.reply_text(
             f"Welcome back, {full_name}!\n"
             "Your account is already registered.\n"
-            "Send /help to see available commands."
+            "Send /help to see available commands.",
+            reply_markup=_donate_keyboard(),
         )
         return
 
@@ -53,7 +61,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: 
 
     if db.create_user(user_id, username, full_name, invited_by):
         welcome_msg = get_welcome_message(full_name, bool(invited_by))
-        await update.message.reply_text(welcome_msg)
+        await update.message.reply_text(welcome_msg, reply_markup=_donate_keyboard())
     else:
         await update.message.reply_text("Registration failed. Please try again later.")
 
@@ -73,7 +81,9 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: D
 
     user_id = update.effective_user.id
     is_admin = user_id == ADMIN_USER_ID
-    await update.message.reply_text(get_help_message(is_admin))
+    await update.message.reply_text(
+        get_help_message(is_admin), reply_markup=_donate_keyboard()
+    )
 
 
 async def balance_command(update: Update, context: ContextTypes.DEFAULT_TYPE, db: Database):
