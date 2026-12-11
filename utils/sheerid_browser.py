@@ -18,6 +18,31 @@ from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
+
+class _PrivacyFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            import config as _config
+
+            if getattr(_config, "LOG_SENSITIVE_DATA", False):
+                return True
+        except Exception:
+            pass
+        try:
+            import re
+
+            msg = record.getMessage()
+            msg = re.sub(r"\b[a-f0-9]{20,}\b", "********", msg)
+            msg = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "***.***.***.***", msg)
+            record.msg = msg
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+logger.addFilter(_PrivacyFilter())
+
 # Viewport choices for one attempt (selected at random, never a single fixed value).
 VIEWPORT_OPTIONS = [
     {"width": 1440, "height": 900},
@@ -281,15 +306,46 @@ class SheerIDBrowser:
                 LOCALE,
                 self.timezone_id,
             )
-            response = self.page.goto(
-                self.url, wait_until="domcontentloaded", timeout=90000
-            )
+            response = None
+            navigation_error = None
+            try:
+                response = self.page.goto(
+                    self.url, wait_until="domcontentloaded", timeout=90000
+                )
+            except Exception as exc:  # headed Chromium throws on empty 4xx/5xx
+                navigation_error = exc
+                logger.warning(
+                    "Browser navigation raised %s at %s", type(exc).__name__, self.url
+                )
+                if "ERR_HTTP_RESPONSE_CODE_FAILURE" not in str(exc):
+                    self.close()
+                    raise BrowserUnavailable(f"Chromium did not start: {exc}") from exc
+                # Headed Chromium surfaces an empty non-2xx body as a failure;
+                # the page may still have rendered. Wait briefly, then continue.
+                try:
+                    self.page.wait_for_load_state("domcontentloaded", timeout=10000)
+                except Exception:
+                    pass
             status = response.status if response is not None else None
             logger.info(
                 "Browser navigated to offer URL: status=%s url=%s",
                 status,
                 self.page.url,
             )
+            if navigation_error is not None and status is None:
+                # Try to recover a status from the last response via the page.
+                try:
+                    status = self.page.evaluate(
+                        "() => (window.performance && window.performance.getEntriesByType"
+                        "('navigation')[0]?.responseStatus) || null"
+                    )
+                except Exception:
+                    status = None
+                logger.warning(
+                    "Navigation error persisted; continuing with page.url=%s status=%s",
+                    self.page.url,
+                    status,
+                )
             # Wait for the URL to stabilise and possibly contain a verificationId.
             self._wait_for_url_stable()
             self.user_agent = self.page.evaluate("navigator.userAgent")

@@ -15,6 +15,35 @@ from utils.verification_progress import report
 
 logger = logging.getLogger(__name__)
 
+
+class _PrivacyFilter(logging.Filter):
+    """Redact sensitive identifiers in log output unless LOG_SENSITIVE_DATA."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            import config as _config
+
+            if getattr(_config, "LOG_SENSITIVE_DATA", False):
+                return True
+        except Exception:
+            pass
+        try:
+            import re
+
+            msg = record.getMessage()
+            # verificationId / session_id / nonce / trace_id (hex)
+            msg = re.sub(r"\b[a-f0-9]{20,}\b", "********", msg)
+            # IPv4 addresses
+            msg = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "***.***.***.***", msg)
+            record.msg = msg
+            record.args = ()
+        except Exception:
+            pass
+        return True
+
+
+logger.addFilter(_PrivacyFilter())
+
 def human_pause(a, b):
     """Pause for an uneven amount of time between ``a`` and ``b``.
 
@@ -217,6 +246,38 @@ class BaseSheerIDVerifier:
         else:
             self.creation_mode = "created"
             url = f"{self.base_url}/verify/{self.program_id}/"
+
+        # Pre-flight IP check before opening Chromium, so a bad exit IP
+        # never reaches the offer URL.
+        try:
+            self.session_id = getattr(self, "session_id", None) or __import__("uuid").uuid4().hex
+            self._apply_session_proxy()
+            pre = self._fetch_ipinfo()
+            if isinstance(pre, dict):
+                _country = str(pre.get("country") or "")
+                _org = str(pre.get("org") or "").lower()
+                _hosting = any(
+                    k in _org
+                    for k in (
+                        "amazon", "google", "microsoft", "digitalocean",
+                        "linode", "ovh", "hetzner", "cloudflare", "azure",
+                        "aws", "hosting", "datacenter", "data center",
+                    )
+                )
+                if not (_country == "US" and not _hosting):
+                    raise RuntimeError(
+                        f"preflight failed before browser: country={_country} org={pre.get('org')}"
+                    )
+                if not getattr(self, "timezone", None):
+                    from . import sheerid_browser
+
+                    self.timezone = sheerid_browser.timezone_for_region(
+                        pre.get("timezone") or ""
+                    )
+        except RuntimeError:
+            raise
+        except Exception as exc:
+            logger.warning("Pre-open IP check skipped: %s", exc)
 
         browser = sheerid_browser.open_ctx(
             self.verification_id or "pending",
