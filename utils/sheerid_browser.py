@@ -18,13 +18,19 @@ LOCALE = "en-US"
 TIMEZONE = "America/New_York"
 
 
-def open_ctx(verification_id: str, url: str, headless: bool = True):
+def open_ctx(verification_id: str, url: Optional[str] = None, headless: bool = True):
     """Open one independent Chromium context for one verificationId.
 
-    The page goes to the real offer URL, unchanged. The context uses a fixed
+    The page goes to the real offer URL, unchanged. When ``url`` is omitted,
+    the public SheerID verify URL for the id is used. The context uses a fixed
     viewport, locale and timezone. Returns ``SheerIDBrowser`` or raises when
     Chromium cannot start.
     """
+    if not url:
+        url = (
+            "https://services.sheerid.com/verify/"
+            f"?verificationId={verification_id}"
+        )
     return SheerIDBrowser(verification_id=verification_id, url=url, headless=headless)
 
 
