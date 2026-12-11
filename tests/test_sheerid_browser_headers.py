@@ -91,6 +91,15 @@ class BrowserProxyTests(unittest.TestCase):
         self.assertEqual(config["username"], "bob")
         self.assertEqual(config["password"], "s3cret")
 
+    def test_encoded_password_is_decoded_for_the_browser(self):
+        config = sheerid_browser.playwright_proxy(
+            "http://bob:p%40ss%3Aword@1.2.3.4:8000"
+        )
+
+        self.assertEqual(config["server"], "http://1.2.3.4:8000")
+        self.assertEqual(config["username"], "bob")
+        self.assertEqual(config["password"], "p@ss:word")
+
     def test_proxy_without_credentials_is_kept(self):
         config = sheerid_browser.playwright_proxy("socks5://1.2.3.4:1080")
 

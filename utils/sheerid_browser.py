@@ -10,6 +10,7 @@ One context is opened per ``verificationId`` and is closed by the caller.
 import json
 import logging
 from typing import Dict, Optional, Tuple
+from urllib.parse import unquote
 
 logger = logging.getLogger(__name__)
 
@@ -85,6 +86,11 @@ def playwright_proxy(proxy: str) -> Optional[Dict[str, str]]:
             username, password = auth.split(":", 1)
         else:
             username = auth
+        # httpx unquotes the URL before it builds the auth header, so the
+        # browser must receive the same clear text. A proxy password with
+        # ``@`` or ``:`` only works when it is sent as ``%40`` or ``%3A``.
+        username = unquote(username)
+        password = unquote(password)
         prefix = server.split("://", 1)[0] + "://" if "://" in server else ""
         server = f"{prefix}{host}"
     config = {"server": server}
