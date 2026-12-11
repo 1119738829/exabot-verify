@@ -414,12 +414,6 @@ async def _run(
     verification_id = session["verification_id"]
     loop = asyncio.get_running_loop()
 
-    if not db.deduct_balance(user_id, COST):
-        await context.bot.send_message(
-            chat_id, "Failed to deduct credits. Please try again later."
-        )
-        return
-
     # The address is part of the title, so a status screen always shows which
     # inbox this run uses.
     auto = bool(details.get("auto"))
@@ -430,7 +424,7 @@ async def _run(
         f"🔄 {service_name}\n"
         f"Verification ID: {verification_id}\n"
         f"Email: {shown_email}\n"
-        f"Deducted {COST} credit(s)\n\n"
+        f"Cost: {COST} credit(s)\n\n"
         "Starting...",
     )
 
@@ -500,6 +494,8 @@ async def _run(
             if _sessions.get(user_id) is session:
                 _sessions.pop(user_id, None)
 
+    charged = {"value": False}
+
     def work() -> dict:
         verifier = session.get("verifier")
         owns_verifier = verifier is None
@@ -514,6 +510,11 @@ async def _run(
                     opener()
                 except Exception as exc:
                     raise RuntimeError(f"browser unavailable: {exc}") from exc
+            # Credit is taken only after the browser is open, so a browser
+            # failure never charges the user.
+            if not db.deduct_balance(user_id, COST):
+                raise RuntimeError("could not deduct credits")
+            charged["value"] = True
             problem = verifier.check_problem(allow_email_loop=True)
             if problem:
                 raise RuntimeError(problem)
@@ -561,7 +562,9 @@ async def _run(
         if result["success"]:
             await _safe_edit_text(status, _submission_message(result, SERVICE_NAME))
         else:
-            db.add_balance(user_id, COST)
+            if charged["value"]:
+                db.add_balance(user_id, COST)
+                charged["value"] = False
             if result.get("step_error"):
                 await _safe_edit_text(status, _step_failure_message(result))
             else:
@@ -574,7 +577,9 @@ async def _run(
                 )
     except Exception as exc:
         logger.error("%s verification error: %s", SERVICE_NAME, exc)
-        db.add_balance(user_id, COST)
+        if charged["value"]:
+            db.add_balance(user_id, COST)
+            charged["value"] = False
         await _safe_edit_text(
             status,
             f"❌ {SERVICE_NAME}: verification stopped before it finished\n"
