@@ -312,6 +312,13 @@ async def verify7_command(
     # Playwright API cannot run inside this asyncio callback, so the browser
     # and the two checks run first in the worker thread of _run.
     verifier = OneVerifier(verification_id)
+    # The program named in the link is the one the user opened. Keep it on the
+    # verifier so the configuration read at run time uses that program.
+    parse_program = getattr(OneVerifier, "parse_program_id", None)
+    link_program = parse_program(url) if callable(parse_program) else None
+    if link_program:
+        verifier.program_id = link_program
+        verifier._display_url = url
     checked_step = ""
 
     name = NameGenerator.generate()
@@ -577,6 +584,14 @@ async def _run(
             verifier = OneVerifier(verification_id)
         running["verifier"] = verifier
         try:
+            # Read the program settings first: docUpload or emailLoop comes
+            # from the program configuration, never from the command name.
+            resolver = getattr(verifier, "resolve_backend", None)
+            if callable(resolver):
+                resolver(
+                    getattr(verifier, "program_id", None),
+                    referer=session.get("url"),
+                )
             # Browser first, then every SheerID request, on one identity.
             opener = getattr(verifier, "open_browser", None)
             if opener is not None:
@@ -605,8 +620,16 @@ async def _run(
                     )
                 verifier.inbox = inbox
                 email = inbox.address
-            else:
+            elif getattr(verifier, "backend", None) != "docUpload":
                 verifier.email_token_provider = ask_for_code
+            else:
+                # This program's settings close emailLoop, so no code is asked
+                # for. The base cancels the loop and continues to docUpload.
+                logger.info(
+                    "backend=docUpload: the email-code question is skipped "
+                    "(programId=%s)",
+                    getattr(verifier, "program_id", ""),
+                )
             return verifier.verify(
                 first_name=details["first_name"] or None,
                 last_name=details["last_name"] or None,

@@ -355,6 +355,13 @@ async def _handle_standard_verification(
     # and for the whole verification, so the identity never changes between them.
     verifier = verifier_class(verification_id)
     try:
+        # Read the program settings before anything is sent: the program named
+        # in the user's link is the one that decides docUpload or emailLoop.
+        parse_program = getattr(verifier, "parse_program_id", None)
+        link_program = parse_program(url) if callable(parse_program) else None
+        resolver = getattr(verifier, "resolve_backend", None)
+        if callable(resolver):
+            resolver(link_program, referer=url)
         # Open the real browser first, so the HTTP requests below carry the
         # browser's User-Agent and cookies instead of an empty one.
         try:

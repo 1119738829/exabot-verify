@@ -129,6 +129,12 @@ class BaseSheerIDVerifier:
         self.previous_verification_id: Optional[str] = None
         self.session_replacement_reason: Optional[str] = None
         self.program_id = program_id
+        # Backend chosen from the program configuration at the first run:
+        # "docUpload", "emailLoop", "either" or "unknown". None means the
+        # configuration has not been read yet.
+        self.backend: Optional[str] = None
+        self.backend_source = ""
+        self.program_config: Optional[Dict] = None
         self.base_url = base_url
         self.my_sheerid_url = my_sheerid_url
         self._client_timeout = timeout
@@ -1031,7 +1037,9 @@ class BaseSheerIDVerifier:
             data.get("submissionUrl"), "completeDocUpload"
         )
         logger.info(
-            "SheerID returned %d upload slot(s); submission URL resolved",
+            "SheerID returned %d upload slot(s); "
+            "uploadUrl source=documents[i].uploadUrl; "
+            "submissionUrl source=response.submissionUrl",
             len(documents),
         )
         return documents, submission_url
@@ -1047,6 +1055,15 @@ class BaseSheerIDVerifier:
         for index, (document, content) in enumerate(zip(documents, contents), start=1):
             report(f"Uploading document {index}/{total} to SheerID storage.")
             mime_type = document.get("mimeType") or "application/octet-stream"
+            logger.info(
+                "Uploading document %d/%d: uploadUrl source=documents[%d].uploadUrl "
+                "mimeType=%s size=%d",
+                index,
+                total,
+                index - 1,
+                mime_type,
+                len(content),
+            )
             if not self._upload_to_s3(document["uploadUrl"], content, mime_type):
                 status = getattr(self, "_last_upload_status", None)
                 raise SheerIDStepError(
@@ -1478,6 +1495,131 @@ class BaseSheerIDVerifier:
             logger.info("Link step check skipped (%s)", exc)
             return ""
 
+    def fetch_program_configuration(
+        self, program_id: Optional[str] = None
+    ) -> Optional[Dict]:
+        """Read the program configuration once, from SheerID itself.
+
+        The flags ``docUploadEnabled`` and ``emailLoopEnabled`` decide which
+        backend a verification of this program can use. They are read at the
+        first run and cached, not guessed from the command name.
+        """
+        pid = program_id or self.program_id
+        if not pid:
+            logger.warning("backend=unknown: no programId to read a configuration for")
+            return None
+        if self.program_config is not None and getattr(self, "_config_program_id", None) == pid:
+            return self.program_config
+        url = f"{self.my_sheerid_url}/rest/v2-beta/programs/{pid}/configuration"
+        try:
+            data, status = self._request("GET", url)
+        except Exception as exc:
+            logger.warning("Program configuration read failed: %s", exc)
+            return None
+        if status == 200 and isinstance(data, dict):
+            self.program_config = data
+            self._config_program_id = pid
+            return data
+        logger.warning("Program configuration for %s returned HTTP %s", pid, status)
+        return None
+
+    def resolve_backend(
+        self, program_id: Optional[str] = None, referer: Optional[str] = None
+    ) -> Optional[str]:
+        """Choose docUpload or emailLoop from the program settings.
+
+        * ``docUploadEnabled`` only -> ``backend=docUpload``
+        * ``emailLoopEnabled`` only -> ``backend=emailLoop``
+        * both enabled -> ``backend=either`` (the verification's currentStep
+          decides, so the email-code path stays available)
+        * neither enabled -> ``backend=none``
+
+        When the link names another program than the platform default, the
+        link wins: it is the program the user actually opened.
+        """
+        pid = program_id or self.program_id
+        if pid and pid != self.program_id:
+            logger.info(
+                "Link programId %s differs from configured %s; using the link",
+                pid,
+                self.program_id,
+            )
+            self.program_id = pid
+        if referer:
+            self._display_url = referer
+        config = self.fetch_program_configuration(pid)
+        if not config:
+            self.backend = "unknown"
+            self.backend_source = "config-unavailable"
+            logger.info(
+                "backend=unknown source=config-unavailable programId=%s", pid
+            )
+            return self.backend
+        doc = bool(config.get("docUploadEnabled"))
+        email = bool(config.get("emailLoopEnabled"))
+        if doc and email:
+            backend = "either"
+        elif doc:
+            backend = "docUpload"
+        elif email:
+            backend = "emailLoop"
+        else:
+            backend = "none"
+        self.backend = backend
+        self.backend_source = "program-configuration"
+        logger.info(
+            "backend=%s source=program-configuration programId=%s "
+            "docUploadEnabled=%s emailLoopEnabled=%s",
+            backend,
+            pid,
+            doc,
+            email,
+        )
+        return backend
+
+    def _log_step_outcome(
+        self, method: str, url: str, status: object, data: object
+    ) -> None:
+        """Log Step, currentStep and full errorIds for every request."""
+        step = url.rsplit("/", 1)[-1] or url
+        current = data.get("currentStep") if isinstance(data, dict) else None
+        errors = self._error_ids(data) if isinstance(data, dict) else []
+        logger.info(
+            "SheerID request: step=%s method=%s HTTP=%s currentStep=%s errorIds=%s",
+            step,
+            method.upper(),
+            status,
+            current,
+            errors,
+        )
+
+    def _try_skip_sso(self) -> bool:
+        """Try the documented DELETE /step/sso without breaking the path.
+
+        Returns True when SheerID moved past ``sso``. Any failure is logged and
+        the caller continues, so a refused skip never stops the upload.
+        """
+        report("Asking SheerID to skip the SSO step.")
+        try:
+            data, status = self._request("DELETE", self._step_url("sso"))
+        except Exception as exc:
+            logger.warning("SSO skip failed (request error): %s", exc)
+            return False
+        errors = self._error_ids(data) if isinstance(data, dict) else []
+        if 200 <= (status or 0) < 300 and not errors:
+            logger.info(
+                "SSO skip succeeded: currentStep=%s",
+                data.get("currentStep") if isinstance(data, dict) else None,
+            )
+            return True
+        logger.warning(
+            "SSO skip refused: HTTP %s currentStep=%s errorIds=%s (continuing)",
+            status,
+            data.get("currentStep") if isinstance(data, dict) else None,
+            errors,
+        )
+        return False
+
 
     def _link_problem_from_state(self, allow_email_loop: bool = False) -> Optional[str]:
         """Return a user message when the link is already done or dead."""
@@ -1592,6 +1734,17 @@ class BaseSheerIDVerifier:
         state, status = self._verification_state()
         current = state.get("currentStep") if isinstance(state, dict) else None
         if current == "emailLoop":
+            # The program settings can close the email backend. Never ask for a
+            # code on a program whose configuration says emailLoop is off;
+            # cancel the loop through its documented endpoint instead. The
+            # decision comes from the settings read at the first run.
+            if self.backend == "docUpload":
+                logger.info(
+                    "backend=docUpload: not sending a code to emailLoop; "
+                    "cancelling the loop (programId=%s)",
+                    self.program_id,
+                )
+                return self._skip_email_loop(), status
             # A link that is already at the loop never reaches an upload step on
             # its own. When a code source is set, the loop is finished with the
             # code; otherwise it is cancelled here as well.
@@ -1718,7 +1871,7 @@ class BaseSheerIDVerifier:
                 # Finish the loop through the inbox when this run submitted the
                 # address; a link that arrived already at the loop has no such
                 # inbox, so its cancel is the only option left.
-                finish_with_code = (
+                finish_with_code = self.backend != "docUpload" and (
                     self._email_submitted_now or self.email_token_provider is not None
                 )
                 data = (
@@ -1730,11 +1883,16 @@ class BaseSheerIDVerifier:
                 logger.info("Email loop skipped; verification is at %s", current_step)
                 continue
             if current_step == "sso":
-                report("Asking SheerID to skip the SSO step.")
-                data, sso_status = self._request("DELETE", self._step_url("sso"))
-                self._require_step_success("SSO skip", data, sso_status)
-                current_step = data.get("currentStep") or current_step
-                logger.info("SSO skipped; verification is at %s", current_step)
+                moved = self._try_skip_sso()
+                state, _ = self._verification_state()
+                current_step = (
+                    state.get("currentStep") if isinstance(state, dict) else None
+                ) or current_step
+                logger.info(
+                    "SSO skip %s; verification is at %s",
+                    "succeeded" if moved else "failed (continuing)",
+                    current_step,
+                )
                 continue
             break
         if current_step in ("docUpload", "pending", "success"):
@@ -1885,6 +2043,24 @@ class BaseSheerIDVerifier:
         return None
 
     @staticmethod
+    def parse_program_id(url: str) -> Optional[str]:
+        """Extract the programId shown in a SheerID offer/verify URL.
+
+        SheerID's link shape is ``/verify/{programId}/?verificationId=...``.
+        The program in the link is the one the user actually opened; it is
+        kept separate from the platform default because the two can differ.
+        """
+        import re
+
+        match = re.search(r"/verify/([a-f0-9]{24})(?:/|\?|$)", url, re.IGNORECASE)
+        if match:
+            return match.group(1)
+        match = re.search(r"programId=([a-f0-9]{24})", url, re.IGNORECASE)
+        if match:
+            return match.group(1)
+        return None
+
+    @staticmethod
     def _error_ids(data: object) -> list:
         """Return the ``errorIds`` of a SheerID response as a list.
 
@@ -1966,6 +2142,7 @@ class BaseSheerIDVerifier:
             data, status = self._send_request(method, url, body, timeout)
         except httpx.RequestError as exc:
             raise RuntimeError(f"{stage}: no confirmed response ({type(exc).__name__})") from exc
+        self._log_step_outcome(method, url, status, data)
         # Retry hygiene: mark burned identity on fraudRulesReject.
         try:
             ids = self._error_ids(data) if isinstance(data, dict) else []
@@ -2080,6 +2257,13 @@ class BaseSheerIDVerifier:
         if getattr(self, "_display_url", None):
             extra["referer"] = self._display_url
         headers = sheerid_headers.build_headers(self.profile, extra)
+        if "docUpload" in url:
+            wanted = {
+                key: value
+                for key, value in headers.items()
+                if key.lower() in ("accept", "content-type", "referer", "origin")
+            }
+            logger.info("docUpload request headers: %s", wanted)
         if "collectStudentPersonalInfo" in url or "emailLoop" in url:
             _step = (
                 "collectStudentPersonalInfo"
@@ -2191,6 +2375,11 @@ class BaseSheerIDVerifier:
                 "Content-Type": mime_type,
                 "Content-Length": str(len(content)),
             }
+            logger.info(
+                "PUT uploadUrl headers: Content-Type=%s Content-Length=%s",
+                mime_type,
+                len(content),
+            )
             response = self.http_client.put(
                 upload_url, content=content, headers=headers, timeout=60.0
             )
