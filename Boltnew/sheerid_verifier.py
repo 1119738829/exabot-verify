@@ -217,22 +217,10 @@ class SheerIDVerifier(BaseSheerIDVerifier):
                 else current_step
             )
 
-            # Step 3: Skip SSO if needed
-            if current_step in ["sso", "collectTeacherPersonalInfo"]:
-                logger.info("Step 3/5: Skipping SSO verification...")
-                step3_data, _ = self._request(
-                    "DELETE",
-                    (
-                        f"{config.SHEERID_BASE_URL}/rest/v2/verification/"
-                        f"{self.verification_id}/step/sso"
-                    ),
-                )
-                logger.info("Step 3 completed: %s", step3_data.get("currentStep"))
-                current_step = (
-                    step3_data.get("currentStep", current_step)
-                    if isinstance(step3_data, dict)
-                    else current_step
-                )
+            # Step 3: the email loop and SSO are skipped inside
+            # _advance_to_document_upload. It re-reads the real step, so a
+            # refused skip cannot break the upload path.
+            logger.info("Step 3/5: emailLoop/SSO skip is tried before the upload")
 
             # Step 4: Request upload URLs and upload documents
             logger.info("Step 4/5: Requesting upload URLs...")

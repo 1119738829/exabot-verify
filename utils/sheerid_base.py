@@ -100,10 +100,10 @@ class SheerIDStepError(Exception):
 class BaseSheerIDVerifier:
     """Base class for SheerID verification across all service modules."""
 
-    # FileUploadDescriptor: fileSize has a documented minimum of 1 byte and a
-    # maximum of 10 MB. MIME types below are the document types SheerID accepts
-    # for document review.
-    MAX_UPLOAD_BYTES = 10_000_000
+    # FileUploadDescriptor: fileSize must be at least 1 byte and at most
+    # 10,485,760 bytes (10 MiB), the limit in SheerID's own validator. The MIME
+    # types below are the document types SheerID accepts for review.
+    MAX_UPLOAD_BYTES = 10_485_760
     SUPPORTED_UPLOAD_MIME_TYPES = ("image/png", "image/jpeg", "application/pdf")
 
     def __init__(
@@ -134,6 +134,9 @@ class BaseSheerIDVerifier:
         # configuration has not been read yet.
         self.backend: Optional[str] = None
         self.backend_source = ""
+        # True when the program enables both backends: docUpload is used first
+        # and a refused email loop is followed by the document upload.
+        self.email_loop_fallback = False
         self.program_config: Optional[Dict] = None
         self.base_url = base_url
         self.my_sheerid_url = my_sheerid_url
@@ -937,6 +940,17 @@ class BaseSheerIDVerifier:
             return "application/pdf"
         return None
 
+    @staticmethod
+    def sanitize_file_name(file_name: str) -> str:
+        """Return the name SheerID receives: no path and no odd characters."""
+        name = str(file_name or "").strip()
+        cleaned = "".join(
+            ch if ch.isascii() and (ch.isalnum() or ch in "._-") else "_"
+            for ch in name
+        )
+        cleaned = cleaned.strip("._")
+        return (cleaned or "document")[:120]
+
     def _document_descriptor(
         self, file_name: str, mime_type: str, content: bytes
     ) -> Dict:
@@ -972,7 +986,27 @@ class BaseSheerIDVerifier:
                 f"Document {file_name!r} is {detected} but was declared as "
                 f"{mime_type}; SheerID rejects the mismatch"
             )
-        return {"fileName": file_name, "mimeType": mime_type, "fileSize": size}
+        sanitized_name = self.sanitize_file_name(file_name)
+        if sanitized_name != file_name:
+            logger.info(
+                "Document file name sanitized: %r -> %r", file_name, sanitized_name
+            )
+        descriptor = {
+            "fileName": sanitized_name,
+            "mimeType": mime_type,
+            "fileSize": size,
+        }
+        logger.info(
+            "Document descriptor before the request: size=%d bytes mimeType=%s "
+            "sanitizedName=%s fileName=%d chars mimeType=%d chars fileSize=%d digits",
+            size,
+            mime_type,
+            sanitized_name,
+            len(descriptor["fileName"]),
+            len(descriptor["mimeType"]),
+            len(str(descriptor["fileSize"])),
+        )
+        return descriptor
 
     def _initiate_document_upload(
         self, files: Sequence[Dict], step_name: str = "Document upload"
@@ -1062,15 +1096,24 @@ class BaseSheerIDVerifier:
                     ),
                 )
 
+        # The next URL comes from the response body, not from a template.
+        returned_submission_url = data.get("submissionUrl")
         submission_url = self._resolve_returned_url(
-            data.get("submissionUrl"), "completeDocUpload"
+            returned_submission_url, "completeDocUpload"
         )
         logger.info(
             "SheerID returned %d upload slot(s); "
             "uploadUrl source=documents[i].uploadUrl; "
-            "submissionUrl source=response.submissionUrl",
+            "submissionUrl source=response.submissionUrl value=%r used=%s",
             len(documents),
+            returned_submission_url,
+            submission_url,
         )
+        if not returned_submission_url:
+            logger.warning(
+                "The docUpload response had no submissionUrl; "
+                "the documented completeDocUpload URL is used"
+            )
         return documents, submission_url
 
     def _upload_documents(
@@ -1082,16 +1125,38 @@ class BaseSheerIDVerifier:
         """PUT every local file to its own pre-signed upload URL."""
         total = len(contents)
         for index, (document, content) in enumerate(zip(documents, contents), start=1):
+            size = len(content)
+            # The size is checked again right before the PUT: SheerID accepts
+            # 1 to 10,485,760 bytes and nothing else.
+            if not 1 <= size <= self.MAX_UPLOAD_BYTES:
+                raise SheerIDStepError(
+                    f"{step_name}: document {index}/{total} is {size} bytes; "
+                    f"SheerID accepts 1 - {self.MAX_UPLOAD_BYTES} bytes",
+                    step=step_name,
+                )
+            declared = document.get("fileSize")
+            if isinstance(declared, int) and declared != size:
+                raise SheerIDStepError(
+                    f"{step_name}: document {index}/{total} is {size} bytes but "
+                    f"SheerID registered {declared} bytes",
+                    step=step_name,
+                )
             report(f"Uploading document {index}/{total} to SheerID storage.")
             mime_type = document.get("mimeType") or "application/octet-stream"
+            file_name = document.get("fileName") or ""
             logger.info(
-                "Uploading document %d/%d: uploadUrl source=documents[%d].uploadUrl "
-                "mimeType=%s size=%d",
+                "PUT %d/%d: size=%d bytes mimeType=%s sanitizedName=%s "
+                "uploadUrl source=documents[%d].uploadUrl "
+                "fileName=%d chars mimeType=%d chars fileSize=%d digits",
                 index,
                 total,
-                index - 1,
+                size,
                 mime_type,
-                len(content),
+                file_name,
+                index - 1,
+                len(file_name),
+                len(mime_type),
+                len(str(size)),
             )
             if not self._upload_to_s3(document["uploadUrl"], content, mime_type):
                 status = getattr(self, "_last_upload_status", None)
@@ -1557,11 +1622,14 @@ class BaseSheerIDVerifier:
     ) -> Optional[str]:
         """Choose docUpload or emailLoop from the program settings.
 
-        * ``docUploadEnabled`` only -> ``backend=docUpload``
+        * ``docUploadEnabled`` -> ``backend=docUpload``, also when the email
+          loop is enabled too: the document upload is tried first.
         * ``emailLoopEnabled`` only -> ``backend=emailLoop``
-        * both enabled -> ``backend=either`` (the verification's currentStep
-          decides, so the email-code path stays available)
         * neither enabled -> ``backend=none``
+
+        ``emailLoop`` is used only when ``docUploadEnabled`` is false. When
+        both are enabled, ``email_loop_fallback`` is set: a refused email loop
+        is followed by the document upload in the same attempt.
 
         When the link names another program than the platform default, the
         link wins: it is the program the user actually opened.
@@ -1573,22 +1641,29 @@ class BaseSheerIDVerifier:
                 pid,
                 self.program_id,
             )
+            # The old programId is already inside the page URL and the referer
+            # that the constructor built. They are rebuilt now, so every later
+            # request names the program the user really opened.
             self.program_id = pid
+            self._display_url = (
+                f"{self.base_url}/verify/{pid}/?verificationId={self.verification_id}"
+                if self.verification_id
+                else f"{self.base_url}/verify/{pid}/"
+            )
         if referer:
             self._display_url = referer
         config = self.fetch_program_configuration(pid)
         if not config:
             self.backend = "unknown"
             self.backend_source = "config-unavailable"
+            self._log_attempt_backend()
             logger.info(
                 "backend=unknown source=config-unavailable programId=%s", pid
             )
             return self.backend
         doc = bool(config.get("docUploadEnabled"))
         email = bool(config.get("emailLoopEnabled"))
-        if doc and email:
-            backend = "either"
-        elif doc:
+        if doc:
             backend = "docUpload"
         elif email:
             backend = "emailLoop"
@@ -1596,15 +1671,29 @@ class BaseSheerIDVerifier:
             backend = "none"
         self.backend = backend
         self.backend_source = "program-configuration"
+        # Both enabled: docUpload is used first, and a refused email loop is
+        # followed by the document upload in the same attempt.
+        self.email_loop_fallback = bool(doc and email)
         logger.info(
             "backend=%s source=program-configuration programId=%s "
-            "docUploadEnabled=%s emailLoopEnabled=%s",
+            "docUploadEnabled=%s emailLoopEnabled=%s emailLoopFallback=%s",
             backend,
             pid,
             doc,
             email,
+            self.email_loop_fallback,
         )
+        self._log_attempt_backend()
         return backend
+
+    def _log_attempt_backend(self) -> None:
+        """Print the three settings that decide this attempt's path."""
+        logger.info(
+            "Attempt: programId=%s backend=%s emailLoopFallback=%s",
+            self.program_id or "(none)",
+            self.backend or "unknown",
+            self.email_loop_fallback,
+        )
 
     def _log_step_outcome(
         self, method: str, url: str, status: object, data: object
@@ -1767,13 +1856,24 @@ class BaseSheerIDVerifier:
             # code on a program whose configuration says emailLoop is off;
             # cancel the loop through its documented endpoint instead. The
             # decision comes from the settings read at the first run.
-            if self.backend == "docUpload":
+            if self.backend in ("docUpload", "either"):
                 logger.info(
                     "backend=docUpload: not sending a code to emailLoop; "
                     "cancelling the loop (programId=%s)",
                     self.program_id,
                 )
-                return self._skip_email_loop(), status
+                try:
+                    return self._skip_email_loop(), status
+                except Exception as exc:
+                    # The email backend failed; the document upload is the
+                    # next step in this same attempt.
+                    logger.warning(
+                        "Email loop could not be cancelled (%s); "
+                        "continuing to the document upload",
+                        exc,
+                    )
+                    state, status = self._verification_state()
+                    return (state if isinstance(state, dict) else {}), status
             # A link that is already at the loop never reaches an upload step on
             # its own. When a code source is set, the loop is finished with the
             # code; otherwise it is cancelled here as well.
@@ -1863,6 +1963,24 @@ class BaseSheerIDVerifier:
         self._require_step_success(f"Step '{collect_step}'", payload, status)
         self._email_submitted_now = True
         if payload.get("currentStep") == "emailLoop":
+            if self.backend in ("docUpload", "either"):
+                # docUploadEnabled is true, so the code is not requested. A
+                # refused cancel is logged, and the upload step is tried next.
+                logger.info(
+                    "SheerID opened the email loop, but docUpload is enabled; "
+                    "the email code is not requested (programId=%s)",
+                    self.program_id,
+                )
+                try:
+                    return self._skip_email_loop(), status
+                except Exception as exc:
+                    logger.warning(
+                        "Email loop could not be cancelled (%s); "
+                        "continuing to the document upload",
+                        exc,
+                    )
+                    state, status = self._verification_state()
+                    return (state if isinstance(state, dict) else payload), status
             # The mail went to the address just submitted, so it can be read
             # from the inbox and submitted. Without an inbox the old cancel is
             # tried, while SheerID still has the loop open.
@@ -1894,23 +2012,61 @@ class BaseSheerIDVerifier:
                 status,
                 reason="SheerID reports an error before the upload",
             )
-        current_step = state.get("currentStep")
+        real_step = state.get("currentStep")
+        if current_step and current_step != real_step:
+            logger.warning(
+                "Document upload: SheerID reports currentStep=%s, not the "
+                "expected %s; following SheerID",
+                real_step,
+                current_step,
+            )
+        else:
+            logger.info("Document upload: SheerID reports currentStep=%s", real_step)
+        # Every branch below is chosen from the step SheerID just reported, not
+        # from the earlier response.
+        current_step = real_step
         for _ in range(3):
             if current_step == "emailLoop":
                 # Finish the loop through the inbox when this run submitted the
                 # address; a link that arrived already at the loop has no such
-                # inbox, so its cancel is the only option left.
-                finish_with_code = self.backend != "docUpload" and (
-                    self._email_submitted_now or self.email_token_provider is not None
+                # inbox, so its cancel is the only option left. A program with
+                # both backends (``email_loop_fallback``) has the document path
+                # to fall back to, so its loop is cancelled instead.
+                finish_with_code = (
+                    self.backend == "emailLoop"
+                    and not self.email_loop_fallback
+                    and (
+                        self._email_submitted_now
+                        or self.email_token_provider is not None
+                    )
                 )
-                data = (
-                    self._complete_email_loop()
-                    if finish_with_code
-                    else self._skip_email_loop()
-                )
-                current_step = data.get("currentStep") or current_step
-                logger.info("Email loop skipped; verification is at %s", current_step)
-                continue
+                try:
+                    data = (
+                        self._complete_email_loop()
+                        if finish_with_code
+                        else self._skip_email_loop()
+                    )
+                    current_step = data.get("currentStep") or current_step
+                    logger.info(
+                        "Email loop skipped; verification is at %s", current_step
+                    )
+                except Exception as exc:
+                    # The email backend failed. Read the step again and let the
+                    # document upload run in this same attempt.
+                    logger.warning(
+                        "Email loop failed (%s); continuing to the document upload",
+                        exc,
+                    )
+                    state, status = self._verification_state()
+                    current_step = (
+                        state.get("currentStep")
+                        if isinstance(state, dict)
+                        else None
+                    ) or current_step
+                    if current_step == "emailLoop":
+                        # The loop is still open, so the document step is not
+                        # reachable yet. The email error states the real reason.
+                        raise
             if current_step == "sso":
                 moved = self._try_skip_sso()
                 state, _ = self._verification_state()
