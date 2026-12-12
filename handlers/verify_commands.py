@@ -361,6 +361,13 @@ async def _handle_standard_verification(
         # is the one that decides docUpload or emailLoop.
         parse_program = getattr(verifier, "parse_program_id", None)
         link_program = parse_program(url) if callable(parse_program) else None
+        logger.info(
+            "%s: link=%s programId from link=%s configured=%s",
+            command_name,
+            url,
+            link_program or "(none)",
+            getattr(verifier, "program_id", None) or "(none)",
+        )
         resolver = getattr(verifier, "resolve_backend", None)
         if callable(resolver):
             resolver(link_program, referer=url)

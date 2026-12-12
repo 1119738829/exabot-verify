@@ -91,14 +91,33 @@ class BrowserProxyTests(unittest.TestCase):
         self.assertEqual(config["username"], "bob")
         self.assertEqual(config["password"], "s3cret")
 
-    def test_encoded_password_is_decoded_for_the_browser(self):
+    def test_encoded_password_is_sent_once_encoded(self):
+        """Playwright gets UTF-8 percent-encoded credentials, not raw ones."""
         config = sheerid_browser.playwright_proxy(
             "http://bob:p%40ss%3Aword@1.2.3.4:8000"
         )
 
         self.assertEqual(config["server"], "http://1.2.3.4:8000")
         self.assertEqual(config["username"], "bob")
-        self.assertEqual(config["password"], "p@ss:word")
+        self.assertEqual(config["password"], "p%40ss%3Aword")
+
+    def test_special_characters_are_encoded_as_utf8(self):
+        config = sheerid_browser.playwright_proxy(
+            "http://brd-customer-x-zone-y:pa ss%2Bword@brd.superproxy.io:22225"
+        )
+
+        self.assertEqual(config["username"], "brd-customer-x-zone-y")
+        self.assertEqual(config["password"], "pa%20ss%2Bword")
+
+    def test_windows_user_agent_keeps_the_chrome_version(self):
+        ua = sheerid_browser.windows_user_agent(
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+            "(KHTML, like Gecko) HeadlessChrome/131.0.6778.85 Safari/537.36"
+        )
+
+        self.assertIn("Windows NT 10.0; Win64; x64", ua)
+        self.assertIn("Chrome/131.0.6778.85", ua)
+        self.assertNotIn("Linux", ua)
 
     def test_proxy_without_credentials_is_kept(self):
         config = sheerid_browser.playwright_proxy("socks5://1.2.3.4:1080")

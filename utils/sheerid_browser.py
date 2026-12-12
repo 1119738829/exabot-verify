@@ -14,7 +14,7 @@ import random
 import re
 import time
 from typing import Dict, List, Optional, Tuple
-from urllib.parse import unquote
+from urllib.parse import quote, unquote
 
 logger = logging.getLogger(__name__)
 
@@ -94,6 +94,16 @@ def human_pause(a, b):
     time.sleep(random.triangular(lo, hi, mid))
 
 
+def windows_user_agent(user_agent: str) -> str:
+    """Return the Windows form of a Chrome User-Agent, same Chrome version."""
+    match = re.search(r"Chrome/([\d.]+)", user_agent or "")
+    version = match.group(1) if match else "136.0.0.0"
+    return (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+        f"(KHTML, like Gecko) Chrome/{version} Safari/537.36"
+    )
+
+
 def playwright_proxy(proxy: str) -> Optional[Dict[str, str]]:
     """Turn ``http://user:pass@host:port`` into a Playwright proxy dict.
 
@@ -116,11 +126,12 @@ def playwright_proxy(proxy: str) -> Optional[Dict[str, str]]:
             username, password = auth.split(":", 1)
         else:
             username = auth
-        # httpx unquotes the URL before it builds the auth header, so the
-        # browser must receive the same clear text. A proxy password with
-        # ``@`` or ``:`` only works when it is sent as ``%40`` or ``%3A``.
-        username = unquote(username)
-        password = unquote(password)
+        # The link stores the credentials percent-encoded. Decode first, then
+        # encode again as UTF-8, so Playwright receives one canonical value.
+        # A raw ``@`` or ``:`` in the password breaks the proxy handshake
+        # (Chromium reports ERR_TUNNEL_CONNECTION_FAILED).
+        username = quote(unquote(username), safe="")
+        password = quote(unquote(password), safe="")
         prefix = server.split("://", 1)[0] + "://" if "://" in server else ""
         server = f"{prefix}{host}"
     config = {"server": server}
@@ -139,6 +150,11 @@ IDENTITY_SCRIPT = r"""
     const ua = navigator.userAgent || '';
     const m = ua.match(/Chrome\/(\d+)/);
     const version = m ? m[1] : '136';
+    // The headless build runs on Linux and reports a Linux User-Agent. The
+    // getter below replaces it, so the page and the network see Windows.
+    const windowsUa = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) '
+      + 'AppleWebKit/537.36 (KHTML, like Gecko) Chrome/' + version
+      + ' Safari/537.36';
     const brands = [
       { brand: 'Not.A/Brand', version: '99' },
       { brand: 'Chromium', version: version },
@@ -165,6 +181,8 @@ IDENTITY_SCRIPT = r"""
         Object.defineProperty(Navigator.prototype, name, { get: getter, configurable: true });
       } catch (e) {}
     };
+    define('userAgent', () => windowsUa);
+    define('appVersion', () => windowsUa.replace('Mozilla/', ''));
     define('userAgentData', () => uaData);
     define('platform', () => 'Win32');
     define('language', () => 'en-US');
@@ -293,10 +311,19 @@ class SheerIDBrowser:
                 launch_kwargs["proxy"] = proxy_config
                 logger.info("Browser proxy enabled: server=%s", proxy_config["server"])
             self._browser = self._pw.chromium.launch(**launch_kwargs)
+            # The launch build is Linux. Read its real Chrome version and
+            # open the context with the same version on Windows, so the
+            # User-Agent and the page agree.
+            windows_ua = windows_user_agent(getattr(self._browser, "version", ""))
             self._context = self._browser.new_context(
                 viewport=self.viewport,
                 locale=LOCALE,
                 timezone_id=self.timezone_id,
+                user_agent=windows_ua,
+                extra_http_headers={
+                    "sec-ch-ua-platform": '"Windows"',
+                    "sec-ch-ua-mobile": "?0",
+                },
             )
             # Must run on the context before new_page(), so every page starts
             # with the same UA-Data, platform and language.
@@ -305,12 +332,14 @@ class SheerIDBrowser:
             self.page.on("framenavigated", self._log_navigation)
             logger.info(
                 "Browser context opened: verificationId=%s viewport=%sx%s "
-                "locale=%s timezone=%s",
+                "locale=%s timezone=%s userAgent=%s proxy=%s",
                 self.verification_id,
                 self.viewport["width"],
                 self.viewport["height"],
                 LOCALE,
                 self.timezone_id,
+                windows_ua,
+                (proxy_config or {}).get("server") or "direct",
             )
             response = None
             navigation_error = None
@@ -320,10 +349,28 @@ class SheerIDBrowser:
                 )
             except Exception as exc:  # headed Chromium throws on empty 4xx/5xx
                 navigation_error = exc
+                text = str(exc)
                 logger.warning(
                     "Browser navigation raised %s at %s", type(exc).__name__, self.url
                 )
-                if "ERR_HTTP_RESPONSE_CODE_FAILURE" not in str(exc):
+                # A proxy that httpx accepts can still fail inside Chromium:
+                # the CONNECT tunnel breaks before any page is loaded. Say so
+                # in clear words instead of retrying the whole flow.
+                if "ERR_TUNNEL_CONNECTION_FAILED" in text or "ERR_PROXY_CONNECTION_FAILED" in text:
+                    self.close()
+                    server = (proxy_config or {}).get("server") or "direct"
+                    logger.error(
+                        "browser proxy tunnel failed: Chromium could not reach "
+                        "%s through proxy %s (%s)",
+                        self.url,
+                        server,
+                        type(exc).__name__,
+                    )
+                    raise BrowserUnavailable(
+                        f"browser proxy tunnel failed: Chromium could not open a "
+                        f"tunnel through {server} ({text.splitlines()[0]})"
+                    ) from exc
+                if "ERR_HTTP_RESPONSE_CODE_FAILURE" not in text:
                     self.close()
                     raise BrowserUnavailable(f"Chromium did not start: {exc}") from exc
                 # Headed Chromium surfaces an empty non-2xx body as a failure;
@@ -368,6 +415,9 @@ class SheerIDBrowser:
             )
             self._last_url = self.page.url
             return self
+        except BrowserUnavailable:
+            self.close()
+            raise
         except Exception as exc:
             self.close()
             raise BrowserUnavailable(f"Chromium did not start: {exc}") from exc
@@ -546,13 +596,34 @@ class SheerIDBrowser:
                 f'"Not.A/Brand";v="99", "Chromium";v="{ver}", '
                 f'"Google Chrome";v="{ver}"'
             )
-        platform = info.get("platform") or "Windows"
-        # Normalize sec-ch-ua-platform to a quoted OS string.
+        platform = info.get("platform") or ""
+        # Normalize sec-ch-ua-platform to a quoted OS string. The value the
+        # page reports wins; the User-Agent is only a fallback.
         platform_str = "Windows"
-        if "Mac" in (user_agent or ""):
+        if platform in ("Windows", "macOS", "Linux", "Android", "Chrome OS"):
+            platform_str = platform
+        elif "Mac" in (user_agent or ""):
             platform_str = "macOS"
         elif "Linux" in (user_agent or ""):
             platform_str = "Linux"
+        applied = "Windows" in (user_agent or "") and platform == "Windows"
+        if not applied:
+            logger.warning(
+                "Identity script not applied: navigator.userAgent=%s "
+                "userAgentData.platform=%r (expected a Windows User-Agent "
+                "and platform=Windows)",
+                user_agent,
+                platform,
+            )
+        logger.info(
+            "Identity after init script: userAgent=%s platform=%s brands=%s "
+            "window_ua=%s applied=%s",
+            user_agent,
+            platform_str,
+            brands or "(empty)",
+            "Windows" in (user_agent or ""),
+            applied,
+        )
         return {
             "user_agent": user_agent,
             "accept_language": language,

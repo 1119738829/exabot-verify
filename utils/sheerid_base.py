@@ -1634,7 +1634,18 @@ class BaseSheerIDVerifier:
         When the link names another program than the platform default, the
         link wins: it is the program the user actually opened.
         """
-        pid = program_id or self.program_id
+        # The link is the authority. Read the id from the link itself when
+        # the caller did not pass one, so the platform default (which can be
+        # another program) never wins over the program the user opened.
+        link_pid = (program_id or "").strip() or self.parse_program_id(referer or "")
+        logger.info(
+            "Link programId=%s (passed=%r, referer=%s); configured=%s",
+            link_pid or "(none)",
+            program_id,
+            referer or "(none)",
+            self.program_id or "(none)",
+        )
+        pid = link_pid or self.program_id
         if pid and pid != self.program_id:
             logger.info(
                 "Link programId %s differs from configured %s; using the link",
