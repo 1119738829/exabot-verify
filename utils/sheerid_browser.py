@@ -266,6 +266,12 @@ class SheerIDBrowser:
 
     def open(self) -> "SheerIDBrowser":
         try:
+            import asyncio
+
+            asyncio.set_event_loop(None)
+        except Exception:
+            pass
+        try:
             from playwright.sync_api import sync_playwright
         except Exception as exc:
             raise BrowserUnavailable(

@@ -11,11 +11,25 @@ from typing import Callable, TypeVar
 T = TypeVar("T")
 
 
+def _clear_loop() -> None:
+    """Drop the thread's event loop so Playwright's sync API can start."""
+    try:
+        asyncio.set_event_loop(None)
+    except Exception:
+        pass
+
+
 def run_blocking(func: Callable[[], T]) -> T:
     """Call ``func`` here, or in one worker thread when a loop is running."""
     try:
         asyncio.get_running_loop()
     except RuntimeError:
+        _clear_loop()
         return func()
+
+    def _worker():
+        _clear_loop()
+        return func()
+
     with ThreadPoolExecutor(max_workers=1) as pool:
-        return pool.submit(func).result()
+        return pool.submit(_worker).result()

@@ -13,7 +13,7 @@ from telegram.error import NetworkError
 from telegram.ext import Application, CommandHandler, MessageHandler, PreCheckoutQueryHandler, filters
 from telegram.request import HTTPXRequest
 
-from config import BOT_TOKEN
+from config import ADMIN_USER_ID, BOT_TOKEN
 from database_mysql import Database
 from handlers.user_commands import (
     start_command,
@@ -381,8 +381,26 @@ async def _async_main() -> None:
             "The best time to plant a tree was 20 years ago. The second best time is now.",
             "Act as if what you do makes a difference. It does.",
         ]
+        _phrase = random.choice(_phrases)
         logger.info("Welcome! ExaBot-verify server is starting up.")
-        logger.info("Thought of the day: %s", random.choice(_phrases))
+        logger.info("Thought of the day: %s", _phrase)
+        # Send the startup welcome to the administrator so it reaches Telegram,
+        # not only the server log. A delivery failure must not stop the bot.
+        if ADMIN_USER_ID and ADMIN_USER_ID != 123456789:
+            try:
+                await application.bot.send_message(
+                    chat_id=ADMIN_USER_ID,
+                    text=(
+                        "👋 Welcome! ExaBot-verify server is starting up.\n\n"
+                        f"💭 Thought of the day: {_phrase}"
+                    ),
+                )
+            except Exception as exc:
+                logger.warning("Could not send the startup welcome: %s", exc)
+        else:
+            logger.warning(
+                "ADMIN_USER_ID is not set, so the startup welcome was not sent to Telegram."
+            )
         logger.info("Bot is running. Waiting for stop signal...")
         await stop_event.wait()
         await application.updater.stop()
